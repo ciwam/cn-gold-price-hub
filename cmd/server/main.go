@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"log"
@@ -100,12 +99,7 @@ func rootHandler(apiH http.Handler) http.Handler {
 }
 
 func run(args []string) error {
-	fs := flag.NewFlagSet("gold-price-hub", flag.ContinueOnError)
-	holidaysPath := fs.String("holidays", "holidays.json", "交易日历（节假日）JSON 路径")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	// config.Load 自己解析剩余 flag；这里只摘出 holidays
+	// 全部命令行参数（-config/-data-dir/-log-dir/-holidays）由 config.Load 统一解析
 	cfg, err := config.Load(args)
 	if err != nil {
 		return err
@@ -117,11 +111,11 @@ func run(args []string) error {
 	log.SetOutput(io.MultiWriter(os.Stderr, ops.NewRotatingLogger(cfg.LogDir)))
 	log.Printf("配置加载完成: addr=%s data=%s logs=%s", cfg.Server.Addr, cfg.DataDir, cfg.LogDir)
 
-	cal, err := calendar.Load(*holidaysPath)
+	cal, err := calendar.Load(cfg.HolidaysPath)
 	if err != nil {
 		return err
 	}
-	log.Printf("交易日历就绪（周末规则 + %s）", *holidaysPath)
+	log.Printf("交易日历就绪（周末规则 + %s）", cfg.HolidaysPath)
 
 	st, err := store.Open(cfg.DataDir)
 	if err != nil {

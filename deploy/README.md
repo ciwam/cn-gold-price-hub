@@ -3,7 +3,7 @@
 ## 1. 构建
 
 ```bash
-./dev.sh build
+./deploy/dev.sh build
 # 产物: dist/gold-price-hub-linux-amd64.tar.gz（内含单二进制 gold-price-hub）
 ```
 

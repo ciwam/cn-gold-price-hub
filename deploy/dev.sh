@@ -14,12 +14,14 @@
 
 set -euo pipefail
 
-PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# 脚本位于 deploy/，项目根为其上一级
+PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$PROJECT_DIR"
 
-PID_FILE=".dev-server.pid"
-BG_LOG="logs/dev-server.log"
-DIST_DIR="dist"
+DEPLOY_DIR="deploy"
+PID_FILE="${DEPLOY_DIR}/.dev-server.pid"
+BG_LOG="${DEPLOY_DIR}/dev-server.log"
+DIST_DIR="${DEPLOY_DIR}/dist"
 BIN_NAME="gold-price-hub"
 
 bold() { printf '\033[1m%s\033[0m\n' "$*"; }
@@ -27,7 +29,7 @@ bold() { printf '\033[1m%s\033[0m\n' "$*"; }
 usage() {
   bold "gold-price-hub 本地开发脚本"
   echo
-  echo "用法: ./dev.sh <命令>"
+  echo "用法: deploy/dev.sh <命令>"
   echo
   echo "命令:"
   echo "  run        前台运行服务（go run，Ctrl-C 停止）"
@@ -37,6 +39,7 @@ usage() {
   echo "  clean      清理构建与运行缓存"
   echo
   echo "说明: run/run-bg/build 在开始与结束时均自动执行一次缓存清理（双清理）。"
+  echo "      本地运行产生的 data/ logs/ config.yaml 均放在 ${DEPLOY_DIR}/ 下。"
 }
 
 # 清理 Go 构建缓存与本次开发产生的本地产物（不动 git 跟踪的文件）
@@ -44,10 +47,10 @@ do_clean() {
   bold "==> 清理缓存"
   go clean -cache -testcache 2>/dev/null || true
   rm -rf "${DIST_DIR}" "${BIN_NAME}" "${BIN_NAME}.exe" internal/webui/dist
-  # data/ logs/ 是运行产物，保留目录本身，清空内容
-  [ -d data ] && find data -mindepth 1 -delete 2>/dev/null || true
-  [ -d logs ] && find logs -mindepth 1 -delete 2>/dev/null || true
-  echo "    完成（Go 缓存、${DIST_DIR}/、data/、logs/ 已清理）"
+  # deploy/data deploy/logs 是运行产物，保留目录本身，清空内容
+  [ -d "${DEPLOY_DIR}/data" ] && find "${DEPLOY_DIR}/data" -mindepth 1 -delete 2>/dev/null || true
+  [ -d "${DEPLOY_DIR}/logs" ] && find "${DEPLOY_DIR}/logs" -mindepth 1 -delete 2>/dev/null || true
+  echo "    完成（Go 缓存、${DIST_DIR}/、${DEPLOY_DIR}/data、${DEPLOY_DIR}/logs 已清理）"
 }
 
 cmd_run() {
@@ -59,7 +62,7 @@ cmd_run() {
   fi
   rm -rf internal/webui/dist && cp -r web/dist internal/webui/dist
   local child
-  go run ./cmd/server "$@" &
+  go run ./cmd/server -data-dir "${DEPLOY_DIR}/data" -log-dir "${DEPLOY_DIR}/logs" "$@" &
   child=$!
   # Ctrl+C / SIGTERM：先终止服务进程并等它退出，再由 EXIT trap 清理缓存
   shutdown_child() {
@@ -75,15 +78,15 @@ cmd_run() {
 
 cmd_run_bg() {
   do_clean
-  mkdir -p logs
+  mkdir -p "${DEPLOY_DIR}/logs"
   if [ -f "${PID_FILE}" ] && kill -0 "$(cat "${PID_FILE}")" 2>/dev/null; then
-    echo "后台服务已在运行（PID $(cat "${PID_FILE}")），先执行 ./dev.sh stop"
+    echo "后台服务已在运行（PID $(cat "${PID_FILE}")），先执行 deploy/dev.sh stop"
     trap - EXIT
     return 1
   fi
   bold "==> 后台运行（日志: ${BG_LOG}）"
   go build -o "${BIN_NAME}" ./cmd/server
-  nohup "./${BIN_NAME}" "$@" > "${BG_LOG}" 2>&1 &
+  nohup "./${BIN_NAME}" -data-dir "${DEPLOY_DIR}/data" -log-dir "${DEPLOY_DIR}/logs" "$@" > "${BG_LOG}" 2>&1 &
   echo $! > "${PID_FILE}"
   echo "    PID $(cat "${PID_FILE}") 已启动"
   echo "    查看日志: tail -f ${BG_LOG}"
@@ -125,7 +128,7 @@ cmd_build() {
   (cd web && npm run build >/dev/null 2>&1) || { echo "前端构建失败"; exit 1; }
   rm -rf internal/webui/dist
   cp -r web/dist internal/webui/dist
-  # 后端：交叉编译
+  # 后端：交叉编译（deploy/ 下的 config.yaml 若存在一并打包）
   mkdir -p "${DIST_DIR}"
   local out="${DIST_DIR}/${BIN_NAME}-linux-amd64"
   CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" \

@@ -1,5 +1,6 @@
-/data/
-/logs/
+/deploy/data/
+/deploy/logs/
+/deploy/dist/
 *.db
 *.db-wal
 *.db-shm

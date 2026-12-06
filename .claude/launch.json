@@ -3,7 +3,7 @@
   "configurations": [
     {
       "name": "gold-price-hub",
-      "runtimeExecutable": "./dev.sh",
+      "runtimeExecutable": "./deploy/dev.sh",
       "runtimeArgs": ["run"],
       "port": 8080
     }

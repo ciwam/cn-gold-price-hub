@@ -46,6 +46,7 @@ type Config struct {
 	Alerts          Alerts          `yaml:"alerts"`
 	RecycleEstimate RecycleEstimate `yaml:"recycle_estimate"`
 	Upstreams       Upstreams       `yaml:"upstreams"`
+	HolidaysPath    string          `yaml:"-"` // -holidays 命令行参数
 }
 
 func defaults() Config {
@@ -76,6 +77,7 @@ func Load(args []string) (*Config, error) {
 	configPath := fs.String("config", "config.yaml", "配置文件路径")
 	dataDir := fs.String("data-dir", "", "SQLite 数据目录（覆盖 config）")
 	logDir := fs.String("log-dir", "", "日志目录（覆盖 config）")
+	holidays := fs.String("holidays", "holidays.json", "交易日历（节假日）JSON 路径")
 	if err := fs.Parse(args); err != nil {
 		return nil, fmt.Errorf("解析命令行参数: %w", err)
 	}
@@ -96,6 +98,7 @@ func Load(args []string) (*Config, error) {
 	if *logDir != "" {
 		cfg.LogDir = *logDir
 	}
+	cfg.HolidaysPath = *holidays
 	return &cfg, nil
 }
 
