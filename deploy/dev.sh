@@ -37,6 +37,7 @@ usage() {
   echo "  stop       停止后台运行的服务"
   echo "  build      构建 linux-amd64 发布包（${DIST_DIR}/）"
   echo "  deploy     构建并部署到远程服务器（清理→构建→上传→更新服务→健康检查→清理）"
+  echo "  remote     远程服务管理: remote {start|stop|restart|status}"
   echo "  clean      清理构建与运行缓存"
   echo
   echo "说明: run/run-bg/build 在开始与结束时均自动执行一次缓存清理（双清理）。"
@@ -186,31 +187,12 @@ cmd_deploy() {
            cd ${remote_tmp} && ls -t ${REMOTE_BIN}.bak-* 2>/dev/null | tail -n +4 | xargs -r rm -f"
   echo "    新二进制已就位（旧版备份 ${remote_tmp}/${REMOTE_BIN}.bak-${ts}，保留最近 3 份）"
 
-  # 3. 更新服务：优雅停旧 → 启新
-  local old_pid
-  old_pid="$(SSH_CMD "pgrep -x ${REMOTE_BIN} | head -1" || true)"
-  if [ -n "${old_pid}" ]; then
-    bold "==> 停止远程服务 (pid ${old_pid})"
-    SSH_CMD "kill ${old_pid}" || true
-    for _ in $(seq 1 10); do
-      SSH_CMD "kill -0 ${old_pid} 2>/dev/null" || break
-      sleep 1
-    done
-    SSH_CMD "kill -0 ${old_pid} 2>/dev/null" && SSH_CMD "kill -9 ${old_pid}" || true
-  else
-    echo "    远程服务未运行"
-  fi
+  # 3. 更新服务：优雅停旧 → 启新（复用远程管理脚本）
+  remote_manage stop || true
 
   bold "==> 启动远程服务 (:${REMOTE_PORT})"
-  # 启动逻辑放远程脚本执行（ssh 直接跑 nohup 会等待子进程输出管道）
-  cat > "${DIST_DIR}/start-remote.sh" <<STARTSCRIPT
-#!/bin/bash
-cd ${REMOTE_DIR}
-nohup ./${REMOTE_BIN} -config config.yaml -data-dir data -log-dir logs >>logs/server.log 2>&1 < /dev/null &
-echo \$!
-STARTSCRIPT
-  SCP_CMD "${DIST_DIR}/start-remote.sh" "${SSH_HOST}:${REMOTE_DIR}/start-remote.sh"
-  SSH_CMD "chmod +x ${REMOTE_DIR}/start-remote.sh && ${REMOTE_DIR}/start-remote.sh"
+  remote_sync_manage_sh
+  remote_manage start
 
   # 4. 健康检查
   bold "==> 等待健康检查 (${HEALTH_PATH})"
@@ -236,6 +218,90 @@ STARTSCRIPT
   # trap EXIT 会再执行一次 do_clean（5. 清理缓存）
 }
 
+# remote_sync_manage_sh 把远程管理脚本（start/stop/restart/status）上传到远程。
+# 启动逻辑放远程脚本内 nohup 执行（ssh 直接跑 nohup 会等待子进程输出管道）。
+remote_sync_manage_sh() {
+  cat > "${DIST_DIR}/manage-remote.sh" <<MANAGESCRIPT
+#!/bin/bash
+# cn-gold-price-hub 远程服务管理（由 dev.sh deploy 自动生成/上传）
+set -u
+DIR="${REMOTE_DIR}"
+BIN="${REMOTE_BIN}"
+PORT="${REMOTE_PORT}"
+HEALTH_URL="http://localhost:\${PORT}/api/health"
+
+remote_pid() { pgrep -x "\${BIN}" | head -1 || true; }
+
+do_start() {
+  if [ -n "\$(remote_pid)" ]; then
+    echo ">>> 服务已在运行 (pid \$(remote_pid))"
+    return 0
+  fi
+  cd "\${DIR}"
+  nohup ./"\${BIN}" -config config.yaml -addr ":\${PORT}" -data-dir data -log-dir logs >>logs/server.log 2>&1 < /dev/null &
+  echo ">>> 已启动 (pid \$!)"
+}
+
+do_stop() {
+  local pid
+  pid="\$(remote_pid)"
+  if [ -z "\${pid}" ]; then
+    echo ">>> 服务未运行"
+    return 0
+  fi
+  echo ">>> 停止服务 (pid \${pid}) ..."
+  kill "\${pid}" 2>/dev/null || true
+  for _ in \$(seq 1 10); do
+    kill -0 "\${pid}" 2>/dev/null || { echo ">>> 已退出"; return 0; }
+    sleep 1
+  done
+  kill -0 "\${pid}" 2>/dev/null && { echo ">>> 优雅关闭超时，kill -9"; kill -9 "\${pid}"; }
+}
+
+do_status() {
+  local pid
+  pid="\$(remote_pid)"
+  if [ -z "\${pid}" ]; then
+    echo ">>> 未运行"
+    return 1
+  fi
+  local code
+  code="\$(curl -s -o /dev/null -w '%{http_code}' \${HEALTH_URL} 2>/dev/null || true)"
+  echo ">>> 运行中 (pid \${pid})，/api/health: HTTP \${code}"
+}
+
+case "\${1:-}" in
+  start)   do_start ;;
+  stop)    do_stop ;;
+  restart) do_stop; sleep 1; do_start ;;
+  status)  do_status ;;
+  *) echo "用法: \$0 {start|stop|restart|status}"; exit 1 ;;
+esac
+MANAGESCRIPT
+  SCP_CMD "${DIST_DIR}/manage-remote.sh" "${SSH_HOST}:${REMOTE_DIR}/manage-remote.sh"
+  SSH_CMD "chmod +x ${REMOTE_DIR}/manage-remote.sh"
+}
+
+# remote_manage 在远程执行管理脚本命令，透传输出与退出码。
+remote_manage() {
+  SSH_CMD "${REMOTE_DIR}/manage-remote.sh $*"
+}
+
+# cmd_remote 处理远程服务管理命令（start/stop/restart/status）。
+cmd_remote() {
+  check_sshpass
+  case "${1:-}" in
+    start|stop|restart|status)
+      remote_sync_manage_sh
+      remote_manage "$1"
+      ;;
+    *)
+      echo "用法: deploy/dev.sh remote {start|stop|restart|status}"
+      exit 1
+      ;;
+  esac
+}
+
 # cmd_build_local 纯构建（不做清理），供 deploy 复用
 cmd_build_local() {
   bold "==> 构建前端 + linux-amd64"
@@ -254,6 +320,7 @@ case "${1:-}" in
   stop)   cmd_stop ;;
   build)  shift; cmd_build "$@" ;;
   deploy) shift; cmd_deploy "$@" ;;
+  remote) shift; cmd_remote "$@" ;;
   clean)  do_clean ;;
   ""|-h|--help|help) usage ;;
   *) echo "未知命令: $1"; echo; usage; exit 1 ;;
