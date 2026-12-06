@@ -75,6 +75,7 @@ func Load(args []string) (*Config, error) {
 
 	fs := flag.NewFlagSet("gold-price-hub", flag.ContinueOnError)
 	configPath := fs.String("config", "deploy/config.yaml", "配置文件路径")
+	addr := fs.String("addr", "", "HTTP 监听地址（覆盖 config，如 :23039）")
 	dataDir := fs.String("data-dir", "", "SQLite 数据目录（覆盖 config）")
 	logDir := fs.String("log-dir", "", "日志目录（覆盖 config）")
 	holidays := fs.String("holidays", "holidays.json", "交易日历（节假日）JSON 路径")
@@ -92,6 +93,9 @@ func Load(args []string) (*Config, error) {
 
 	applyEnv(&cfg)
 
+	if *addr != "" {
+		cfg.Server.Addr = *addr
+	}
 	if *dataDir != "" {
 		cfg.DataDir = *dataDir
 	}
