@@ -174,11 +174,11 @@ cmd_deploy() {
 
   bold "==> 上传到远程 ${REMOTE_DIR}"
   SSH_CMD "mkdir -p ${REMOTE_DIR}/data ${REMOTE_DIR}/logs ${REMOTE_DIR}/tmp"
-  # holidays.json 为代码维护数据，随二进制一并覆盖上传（不同于 config.yaml）
-  SCP_CMD "holidays.json" "${SSH_HOST}:${remote_tmp}/holidays.json.new"
   local ts remote_tmp is_fresh
   ts="$(date +%Y%m%d-%H%M%S)"
   remote_tmp="${REMOTE_DIR}/tmp"
+  # holidays.json 为代码维护数据，随二进制一并覆盖上传（不同于 config.yaml）
+  SCP_CMD "holidays.json" "${SSH_HOST}:${remote_tmp}/holidays.json.new"
   # 更新部署（远程已有二进制）只更新程序，不动远程 config.yaml 与数据；
   # 全新部署（目录为空）才上传 config.yaml
   is_fresh="$(SSH_CMD "[ -f ${REMOTE_DIR}/${REMOTE_BIN} ] && echo no || echo yes" || echo yes)"
