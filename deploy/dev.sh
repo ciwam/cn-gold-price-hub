@@ -38,7 +38,6 @@ usage() {
   echo "  build      构建 linux-amd64 发布包（${DIST_DIR}/）"
   echo "  deploy     构建并部署到远程服务器（清理→构建→上传→更新服务→健康检查→清理）"
   echo "  remote     远程服务管理: remote {start|stop|restart|status}"
-  echo "  push       推送 master 到双远程仓库（gitee + github）"
   echo "  clean      清理构建与运行缓存"
   echo
   echo "说明: run/run-bg/build 在开始与结束时均自动执行一次缓存清理（双清理）。"
@@ -239,25 +238,6 @@ cmd_deploy() {
   # trap EXIT 会再执行一次 do_clean（5. 清理缓存）
 }
 
-# 推送仓库（双远程）
-GIT_REMOTE_GITEE="https://gitee.com/ciwang/cn-gold-price-hub.git"
-GIT_REMOTE_GITHUB="https://github.com/ciwam/cn-gold-price-hub.git"
-
-# cmd_push 推送 master 到 gitee 与 github。
-cmd_push() {
-  local failed=0
-  for r in gitee github; do
-    bold "==> 推送到 ${r}"
-    if git push "$r" master; then
-      echo "    已推送"
-    else
-      echo ">>> 推送到 ${r} 失败"
-      failed=1
-    fi
-  done
-  return "$failed"
-}
-
 # remote_sync_manage_sh 把远程管理脚本（start/stop/restart/status）上传到远程。
 # 启动逻辑放远程脚本内 nohup 执行（ssh 直接跑 nohup 会等待子进程输出管道）。
 remote_sync_manage_sh() {
@@ -365,7 +345,6 @@ case "${1:-}" in
   build)  shift; cmd_build "$@" ;;
   deploy) shift; cmd_deploy "$@" ;;
   remote) shift; cmd_remote "$@" ;;
-  push)   shift; cmd_push "$@" ;;
   clean)  do_clean ;;
   ""|-h|--help|help) usage ;;
   *) echo "未知命令: $1"; echo; usage; exit 1 ;;
