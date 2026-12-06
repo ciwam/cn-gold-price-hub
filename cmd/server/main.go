@@ -103,7 +103,7 @@ func run(args []string) error {
 
 	srv := &http.Server{
 		Addr:              cfg.Server.Addr,
-		Handler:           api.Handler(api.Dependencies{DBHealthy: st.Healthy, StartTime: time.Now()}),
+		Handler:           api.Handler(api.Dependencies{DB: st, Cache: c, Cal: cal, FrontendPoll: cfg.FrontendPoll, IdlePoll: 60 * time.Second}),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
@@ -120,6 +120,9 @@ func run(args []string) error {
 		}
 	case <-ctx.Done():
 		log.Println("收到退出信号，开始优雅关闭...")
+		// 先停调度（context 取消会让 ticker 退出），给 in-flight 抓取 1s 收尾缓冲
+		stop()
+		time.Sleep(1 * time.Second)
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if err := srv.Shutdown(shutdownCtx); err != nil {

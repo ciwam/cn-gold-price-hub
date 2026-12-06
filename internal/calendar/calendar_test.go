@@ -15,7 +15,7 @@ func cst(t *testing.T, s string) time.Time {
 }
 
 func TestIsMarketOpen(t *testing.T) {
-	c := &Calendar{holidays: map[string]string{"2026-10-01": "国庆"}}
+	c := &Calendar{Holidays: map[string]string{"2026-10-01": "国庆"}}
 	cases := []struct {
 		in   string
 		want bool

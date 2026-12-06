@@ -19,12 +19,12 @@ type Holiday struct {
 
 // Calendar 交易日历：节假日表（逐年人工维护）+ 周末规则 + 收盘兜底。
 type Calendar struct {
-	holidays map[string]string // date → name
+	Holidays map[string]string // date → name（导出以便测试构造；运行时经 Load 填充）
 }
 
 // Load 从 JSON 文件加载；文件不存在时只用周末规则（启动不失败）。
 func Load(path string) (*Calendar, error) {
-	c := &Calendar{holidays: make(map[string]string)}
+	c := &Calendar{Holidays: make(map[string]string)}
 	b, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -37,14 +37,14 @@ func Load(path string) (*Calendar, error) {
 		return nil, fmt.Errorf("解析日历 %s: %w", path, err)
 	}
 	for _, h := range hs {
-		c.holidays[h.Date] = h.Name
+		c.Holidays[h.Date] = h.Name
 	}
 	return c, nil
 }
 
 // IsHoliday 指定日期（CST）是否为节假日。
 func (c *Calendar) IsHoliday(t time.Time) bool {
-	_, ok := c.holidays[t.In(Cst).Format("2006-01-02")]
+	_, ok := c.Holidays[t.In(Cst).Format("2006-01-02")]
 	return ok
 }
 

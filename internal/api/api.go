@@ -2,44 +2,283 @@ package api
 
 import (
 	"encoding/json"
+	"net"
 	"net/http"
-	"sync/atomic"
+	"strconv"
+	"strings"
+	"sync"
 	"time"
+
+	"golang.org/x/time/rate"
+
+	"github.com/ciwang/gold-price-hub/internal/cache"
+	"github.com/ciwang/gold-price-hub/internal/calendar"
+	"github.com/ciwang/gold-price-hub/internal/store"
 )
+
+// Dependencies API 依赖注入。
+type Dependencies struct {
+	DB        *store.Store
+	Cache     *cache.Cache
+	Cal       *calendar.Calendar
+	FrontendPoll time.Duration // 前端建议轮询间隔（交易时段）
+	IdlePoll     time.Duration // 非交易时段建议间隔（60s）
+	LimiterR   float64          // 每 IP 限流速率（qps）
+	LimiterB   int              // 令牌桶容量
+}
+
+// Handler 注册全部 API 路由：/api/health、/api/prices、/api/prices/history、/api/session。
+// 限流打在缓存前（方案 §三.5）。
+func Handler(deps Dependencies) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/health", handleHealth(deps))
+	mux.HandleFunc("GET /api/prices", handlePrices(deps))
+	mux.HandleFunc("GET /api/prices/history", handleHistory(deps))
+	mux.HandleFunc("GET /api/session", handleSession(deps))
+
+	var h http.Handler = mux
+	h = rateLimit(deps.limiterParams())(h)
+	return h
+}
+
+// ---- /api/health ----
+
+func handleHealth(deps Dependencies) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		dbOK := deps.DB.Healthy()
+		status := http.StatusOK
+		if !dbOK {
+			status = http.StatusServiceUnavailable
+		}
+		writeJSON(w, status, HealthResponse{OK: dbOK, DB: dbOK})
+	}
+}
 
 type HealthResponse struct {
 	OK bool `json:"ok"`
 	DB bool `json:"db"`
 }
 
-type Dependencies struct {
-	DBHealthy func() bool
-	StartTime time.Time
+// ---- /api/prices ----
+
+type PriceItem struct {
+	Symbol    string   `json:"symbol"`
+	PriceType string   `json:"price_type"`
+	Price     float64  `json:"price"`
+	Currency  string   `json:"currency"`
+	Unit      string   `json:"unit"`
+	Source    string   `json:"source"`
+	QuoteTime string   `json:"quote_time"`
+	Stale     bool     `json:"stale"`
+	ChangePct *float64 `json:"change_pct"` // 无昨日基准为 null（前端显示「--」）
 }
 
-// Handler 注册全部 API 路由。限流与业务端点在后续步骤接入。
-func Handler(deps Dependencies) http.Handler {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
-		dbOK := deps.DBHealthy()
-		status := http.StatusOK
-		if !dbOK {
-			status = http.StatusServiceUnavailable
+type PricesResponse struct {
+	UpdatedAt    string      `json:"updated_at"`
+	PollInterval int         `json:"poll_interval"` // 秒
+	Items        []PriceItem `json:"items"`
+}
+
+func handlePrices(deps Dependencies) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		rows, err := deps.DB.AllPrices()
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal", err.Error())
+			return
 		}
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.WriteHeader(status)
-		json.NewEncoder(w).Encode(HealthResponse{OK: dbOK, DB: dbOK})
-	})
-	return logRequests(mux)
+		items := make([]PriceItem, 0, len(rows))
+		now := time.Now()
+		for _, row := range rows {
+			item := PriceItem{
+				Symbol:    row.Symbol,
+				PriceType: row.PriceType,
+				Price:     row.Price,
+				Currency:  row.Currency,
+				Unit:      row.Unit,
+				Source:    row.Source,
+				QuoteTime: row.QuoteTime,
+			}
+			// stale 判定：缓存写入时刻超 TTL，或 DB updated_at 超过 3×周期
+			if e, ok := deps.Cache.Get(row.Symbol); ok {
+				item.Stale = deps.Cache.IsStale(e)
+			} else if t, err := time.Parse(time.RFC3339, row.UpdatedAt); err == nil {
+				item.Stale = now.Sub(t) > deps.Cache.TTL()
+			}
+			// 涨跌幅：取昨日收盘基准
+			if prev, err := deps.DB.PrevClose(row.Symbol); err == nil && prev > 0 {
+				pct := (row.Price - prev) / prev * 100
+				item.ChangePct = &pct
+			}
+			items = append(items, item)
+		}
+		writeJSON(w, http.StatusOK, PricesResponse{
+			UpdatedAt:    now.In(calendar.Cst).Format(time.RFC3339),
+			PollInterval: int(deps.pollInterval().Seconds()),
+			Items:        items,
+		})
+	}
 }
 
-var requestCount atomic.Int64
+func (d Dependencies) pollInterval() time.Duration {
+	if d.Cal.IsMarketOpen(time.Now()) {
+		return d.FrontendPoll
+	}
+	return d.IdlePoll
+}
 
-func logRequests(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		start := time.Now()
-		next.ServeHTTP(w, r)
-		requestCount.Add(1)
-		_ = start // 接入 slog 后输出请求日志
+// ---- /api/prices/history ----
+
+type HistoryResponse struct {
+	Symbol string             `json:"symbol"`
+	Points []store.HistoryPoint `json:"points"`
+}
+
+func handleHistory(deps Dependencies) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		symbol := r.URL.Query().Get("symbol")
+		if symbol == "" {
+			writeError(w, http.StatusBadRequest, "bad_request", "缺少 symbol 参数")
+			return
+		}
+		days := 7
+		if d, err := strconv.Atoi(r.URL.Query().Get("days")); err == nil {
+			switch d {
+			case 7, 30, 365:
+				days = d
+			default:
+				writeError(w, http.StatusBadRequest, "bad_request", "days 仅支持 7/30/365")
+				return
+			}
+		}
+		points, err := deps.DB.History(symbol, days)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal", err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, HistoryResponse{Symbol: symbol, Points: points})
+	}
+}
+
+// ---- /api/session ----
+
+type SessionResponse struct {
+	MarketOpen   bool   `json:"market_open"`
+	PollInterval int    `json:"poll_interval"` // 秒
+	NextOpen     string `json:"next_open"`     // 下次开盘时间（ISO8601 +08:00），开盘时为空串
+}
+
+func handleSession(deps Dependencies) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		now := time.Now()
+		open := deps.Cal.IsMarketOpen(now)
+		resp := SessionResponse{
+			MarketOpen:   open,
+			PollInterval: int(deps.pollInterval().Seconds()),
+		}
+		if !open {
+			resp.NextOpen = nextOpenTime(deps.Cal, now).In(calendar.Cst).Format(time.RFC3339)
+		}
+		writeJSON(w, http.StatusOK, resp)
+	}
+}
+
+// nextOpenTime 估算下次开盘时刻（简化：逐分钟向后找第一个开市时刻，最多找 5 天）。
+func nextOpenTime(cal *calendar.Calendar, now time.Time) time.Time {
+	c := now.In(calendar.Cst).Truncate(time.Minute)
+	for i := 0; i < 24*60*5; i++ {
+		c = c.Add(time.Minute)
+		if cal.IsMarketOpen(c) {
+			return c
+		}
+	}
+	return c
+}
+
+// ---- 限流 ----
+
+type limiterParams struct{ r float64; b int }
+
+func (d Dependencies) limiterParams() limiterParams {
+	r, b := d.LimiterR, d.LimiterB
+	if r <= 0 {
+		r = 1.0 // 默认 1 qps
+	}
+	if b <= 0 {
+		b = 5
+	}
+	return limiterParams{r: r, b: b}
+}
+
+type ipLimiter struct {
+	mu       sync.Mutex
+	limiters map[string]*rate.Limiter
+	r        float64
+	b        int
+}
+
+func rateLimit(p limiterParams) func(http.Handler) http.Handler {
+	l := &ipLimiter{limiters: make(map[string]*rate.Limiter), r: p.r, b: p.b}
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// /api/health 不计限流（供监控探测）
+			if r.URL.Path == "/api/health" {
+				next.ServeHTTP(w, r)
+				return
+			}
+			ip := clientIP(r)
+			if !l.allow(ip) {
+				w.Header().Set("Retry-After", "1")
+				writeError(w, http.StatusTooManyRequests, "rate_limited", "请求过于频繁，请稍后再试")
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+func (l *ipLimiter) allow(ip string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	lim, ok := l.limiters[ip]
+	if !ok {
+		lim = rate.NewLimiter(rate.Limit(l.r), l.b)
+		l.limiters[ip] = lim
+		// 简单防膨胀：超 1 万 IP 清空重建
+		if len(l.limiters) > 10000 {
+			l.limiters = make(map[string]*rate.Limiter)
+			lim = rate.NewLimiter(rate.Limit(l.r), l.b)
+			l.limiters[ip] = lim
+		}
+	}
+	return lim.Allow()
+}
+
+// clientIP 取 X-Forwarded-For 首个 IP（无则 RemoteAddr）。
+func clientIP(r *http.Request) string {
+	xff := r.Header.Get("X-Forwarded-For")
+	if xff != "" {
+		if i := strings.Index(xff, ","); i > 0 {
+			xff = xff[:i]
+		}
+		return strings.TrimSpace(xff)
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+// ---- 通用输出 ----
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, status int, code, msg string) {
+	writeJSON(w, status, map[string]any{
+		"error": map[string]string{"code": code, "message": msg},
 	})
 }
