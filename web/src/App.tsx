@@ -31,15 +31,20 @@ export default function App() {
       .catch(() => {});
   }, [prices?.updated_at]);
 
-  // 头部主锚：优先 SGE.AU9999；非交易时段（如周末）无该值时退到其它合理的
-  // 国内克价品种（方案 §2.0 主锚 + 降级）。
+  // 头部主锚：优先建设银行龙鼎金条（活跃数据或其最后值，滞后时灰显标注）；
+  // 无建行数据时退到 SGE.AU9999 及其它国内克价品种。
   // 兜底白名单：换购抵扣/回收/国际盘(USD)等口径不能当「今日金价」展示。
   const HEADLINE_FALLBACK_TYPES = new Set([
     "exchange_base",
     "bank_investment_bar",
     "shau_benchmark",
   ]);
+  // 建行可能有两个源（金投/今日金价网），取报价时间最新的一条
+  const ccbRows = items
+    .filter((i) => i.symbol === "BANK.CCB.BAR")
+    .sort((a, b) => b.quote_time.localeCompare(a.quote_time));
   const headline =
+    ccbRows[0] ??
     items.find((i) => i.symbol === "SGE.AU9999") ??
     items.find((i) => HEADLINE_FALLBACK_TYPES.has(i.price_type) && i.currency === "CNY" && !i.stale);
   const headlineIsAnchor = headline?.symbol === "SGE.AU9999";
@@ -62,7 +67,7 @@ export default function App() {
         {prices ? (
           headline ? (
             <>
-              <div className="headline-price">
+              <div className={`headline-price${headline.stale ? " muted" : ""}`}>
                 {headline.price.toLocaleString("zh-CN", { minimumFractionDigits: 2 })}
                 <span className="unit"> 元/克</span>
                 {headline.change_pct != null && (
@@ -76,7 +81,7 @@ export default function App() {
               <div className="headline-meta">
                 {headlineIsAnchor ? "黄金 9999（Au99.99）" : symbolName(headline.symbol)} ·{" "}
                 {sourceName(headline.source)} · 更新于 {fmtTime(headline.quote_time)}
-                {!headlineIsAnchor && " · 交易时段将切换为 Au99.99"}
+                {headline.stale && " · 数据可能滞后"}
               </div>
             </>
           ) : (
