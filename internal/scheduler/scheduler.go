@@ -220,7 +220,7 @@ func (s *Scheduler) tickIntl(ctx context.Context) {
 }
 
 func (s *Scheduler) tickICBC(ctx context.Context) {
-	s.fetchAndStore(ctx, "icbc", []string{"BANK.ICBC.ACC", "BANK.ICBC.ACCUM", "BANK.ICBC.PAPER"})
+	s.fetchAndStore(ctx, "icbc", []string{"BANK.ICBC.ACC", "BANK.ICBC.ACCUM"})
 	s.fetchAndStore(ctx, "jd", []string{"BANK.CZB.ACC"})
 }
 
