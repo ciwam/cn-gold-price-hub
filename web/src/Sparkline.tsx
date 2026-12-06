@@ -116,10 +116,10 @@ export function Sparkline({ symbol, name }: { symbol: string; name: string }) {
           {last.price.toFixed(2)}
         </text>
         <text x={w - pad.r + 6} y={y(min) + 4} className="spark-label muted">
-          {min.toFixed(2)}
+          低 {min.toFixed(2)}
         </text>
         <text x={w - pad.r + 6} y={y(max) + 4} className="spark-label muted">
-          {max.toFixed(2)}
+          高 {max.toFixed(2)}
         </text>
 
         {hover && (
