@@ -1,0 +1,22 @@
+server:
+  addr: ":8080"
+  base_url: ""            # 反代后用于生成外链，可空
+
+data_dir: "./data"
+log_dir: "./logs"
+
+poll:
+  sge: 5s                 # 实时档 SGE+沪金
+  intl: 60s               # 国际盘
+  icbc: 60s               # 工行
+  brand: 30m              # 品牌官方 API
+
+frontend_poll: 5s         # 由 /api/session 下发
+
+alerts:
+  dingtalk_webhook: ""    # 空 = 不告警，只记日志
+  min_interval: 10m       # 同类告警去重间隔
+
+recycle_estimate:
+  bank: [10, 30]          # 校准前初始价差区间
+  brand: [10, 25]
