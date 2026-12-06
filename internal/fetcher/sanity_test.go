@@ -91,3 +91,38 @@ func TestValidateFutureQuoteTime(t *testing.T) {
 		t.Error("报价时间在未来应拒绝")
 	}
 }
+
+// 交易时段切换（trade_date 变化）：周五日盘收盘 → 周一夜盘开盘，真实跳空 +3.04%
+// 越过 3% 阈值，但属于新交易时段，应按放宽阈值（2×）通过。
+func TestValidateSessionChangeAllowsGap(t *testing.T) {
+	v := NewValidator(DefaultSanity())
+	// 周五 15:30 日盘收盘（trade_date=12-04）
+	fri := time.Date(2026, 12, 4, 15, 30, 0, 0, Cst)
+	// 周五 20:00 夜盘开盘（trade_date=12-07 周一，TradeDateOf 规则：周五 20:00 后→下周一）
+	friNight := time.Date(2026, 12, 4, 20, 0, 0, 0, Cst)
+
+	if err := v.Validate(basePoint(782.49, fri)); err != nil {
+		t.Fatalf("日盘收盘应通过: %v", err)
+	}
+	// 夜盘开盘 +3.04%（真实行情 782.49 → 806.32），trade_date 12-04 → 12-07
+	p := basePoint(806.32, friNight)
+	if p.TradeDate != "2026-12-07" {
+		t.Fatalf("TradeDateOf(周五 20:00) 应为 2026-12-07，得到 %s", p.TradeDate)
+	}
+	if err := v.Validate(p); err != nil {
+		t.Errorf("夜盘开盘跳空 +3.04%% 应通过（时段切换放宽到 6%%）: %v", err)
+	}
+	// 同 trade_date 盘中跳 4% 仍拒（放宽只用于时段切换）
+	p2 := basePoint(806.32*1.04, friNight.Add(10*time.Minute))
+	if err := v.Validate(p2); err == nil {
+		t.Error("同一时段盘中跳 4% 应拒绝")
+	}
+	// 时段切换但跳 8%（超 2× 阈值）仍拒——解析错位级别的异常
+	v2 := NewValidator(DefaultSanity())
+	if err := v2.Validate(basePoint(782.49, fri)); err != nil {
+		t.Fatal(err)
+	}
+	if err := v2.Validate(basePoint(782.49*1.08, friNight)); err == nil {
+		t.Error("时段切换跳 8% 应拒绝（超 2× 阈值）")
+	}
+}

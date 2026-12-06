@@ -8,15 +8,16 @@ import (
 
 // SanityParams 校验参数（方案 §四 运维参数表钉死值）。
 type SanityParams struct {
-	MinPrice     float64 // 价格下限，元/克
-	MaxPrice     float64 // 价格上限，元/克
-	DeviationPct float64 // 与上一有效值偏离阈值（0-1，如 0.03 = 3%）
-	OpenGrace    bool    // 开盘首笔豁免（报价时间距上一值超 16h 视为首笔）
+	MinPrice      float64 // 价格下限，元/克
+	MaxPrice      float64 // 价格上限，元/克
+	DeviationPct  float64 // 与上一有效值偏离阈值（0-1，如 0.03 = 3%）
+	OpenGrace     bool    // 开盘首笔豁免（报价时间距上一值超 16h 视为首笔）
+	SessionFactor float64 // 交易时段切换（trade_date 变化）时的阈值放大倍数（默认 2）
 }
 
 // DefaultSanity 常规源参数：区间 (100, 5000)，偏离 3%。
 func DefaultSanity() SanityParams {
-	return SanityParams{MinPrice: 100, MaxPrice: 5000, DeviationPct: 0.03, OpenGrace: true}
+	return SanityParams{MinPrice: 100, MaxPrice: 5000, DeviationPct: 0.03, OpenGrace: true, SessionFactor: 2}
 }
 
 // DailySanity 日更源放宽参数：偏离 5%。
@@ -29,13 +30,19 @@ func DailySanity() SanityParams {
 // Validator 逐 symbol 记忆上一有效值，执行 sanity 校验。
 // 非并发安全：每个 fetcher 的写路径串行使用同一个 Validator。
 type Validator struct {
-	params   SanityParams
-	last     map[string]float64
-	lastTime map[string]time.Time
+	params        SanityParams
+	last          map[string]float64
+	lastTime      map[string]time.Time
+	lastTradeDate map[string]string
 }
 
 func NewValidator(params SanityParams) *Validator {
-	return &Validator{params: params, last: make(map[string]float64), lastTime: make(map[string]time.Time)}
+	return &Validator{
+		params:        params,
+		last:          make(map[string]float64),
+		lastTime:      make(map[string]time.Time),
+		lastTradeDate: make(map[string]string),
+	}
 }
 
 // Validate 校验一条数据；通过则记录为该 symbol 的最新有效值。
@@ -62,8 +69,14 @@ func (v *Validator) Validate(pp PricePoint) error {
 		}
 		if prev > 0 {
 			dev := math.Abs(pp.Price-prev) / prev
-			if dev > v.params.DeviationPct {
-				return &ValidateErr{Symbol: pp.Symbol, Reason: fmt.Sprintf("偏离上一有效值 %.2f 达 %.1f%%，超阈值 %.1f%%", prev, dev*100, v.params.DeviationPct*100)}
+			// 交易时段切换（trade_date 变化，如日盘收盘→夜盘开盘）允许真实跳空：
+			// 阈值放大 SessionFactor 倍（仍拦解析错位级别的异常），盘中维持原阈值
+			limit := v.params.DeviationPct
+			if pp.TradeDate != "" && pp.TradeDate != v.lastTradeDate[pp.Symbol] {
+				limit *= v.sessionFactor()
+			}
+			if dev > limit {
+				return &ValidateErr{Symbol: pp.Symbol, Reason: fmt.Sprintf("偏离上一有效值 %.2f 达 %.1f%%，超阈值 %.1f%%", prev, dev*100, limit*100)}
 			}
 		}
 	}
@@ -71,7 +84,15 @@ func (v *Validator) Validate(pp PricePoint) error {
 	return nil
 }
 
+func (v *Validator) sessionFactor() float64 {
+	if v.params.SessionFactor <= 0 {
+		return 2
+	}
+	return v.params.SessionFactor
+}
+
 func (v *Validator) record(pp PricePoint) {
 	v.last[pp.Symbol] = pp.Price
 	v.lastTime[pp.Symbol] = pp.QuoteTime
+	v.lastTradeDate[pp.Symbol] = pp.TradeDate
 }
