@@ -1,0 +1,21 @@
+[
+  {"date": "2027-01-01", "name": "元旦", "markets": ["sge", "shfe"]},
+  {"date": "2027-02-05", "name": "春节（除夕）", "markets": ["sge", "shfe"]},
+  {"date": "2027-02-06", "name": "春节（初一）", "markets": ["sge", "shfe"]},
+  {"date": "2027-02-07", "name": "春节（初二）", "markets": ["sge", "shfe"]},
+  {"date": "2027-02-08", "name": "春节（初三）", "markets": ["sge", "shfe"]},
+  {"date": "2027-02-09", "name": "春节（初四）", "markets": ["sge", "shfe"]},
+  {"date": "2027-02-10", "name": "春节（初五）", "markets": ["sge", "shfe"]},
+  {"date": "2027-02-11", "name": "春节（初六）", "markets": ["sge", "shfe"]},
+  {"date": "2027-04-05", "name": "清明节", "markets": ["sge", "shfe"]},
+  {"date": "2027-05-03", "name": "劳动节", "markets": ["sge", "shfe"]},
+  {"date": "2027-05-04", "name": "劳动节", "markets": ["sge", "shfe"]},
+  {"date": "2027-05-05", "name": "劳动节", "markets": ["sge", "shfe"]},
+  {"date": "2027-06-09", "name": "端午节", "markets": ["sge", "shfe"]},
+  {"date": "2027-09-15", "name": "中秋节", "markets": ["sge", "shfe"]},
+  {"date": "2027-10-01", "name": "国庆节", "markets": ["sge", "shfe"]},
+  {"date": "2027-10-04", "name": "国庆节", "markets": ["sge", "shfe"]},
+  {"date": "2027-10-05", "name": "国庆节", "markets": ["sge", "shfe"]},
+  {"date": "2027-10-06", "name": "国庆节", "markets": ["sge", "shfe"]},
+  {"date": "2027-10-07", "name": "国庆节", "markets": ["sge", "shfe"]}
+]

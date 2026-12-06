@@ -174,6 +174,8 @@ cmd_deploy() {
 
   bold "==> 上传到远程 ${REMOTE_DIR}"
   SSH_CMD "mkdir -p ${REMOTE_DIR}/data ${REMOTE_DIR}/logs ${REMOTE_DIR}/tmp"
+  # holidays.json 为代码维护数据，随二进制一并覆盖上传（不同于 config.yaml）
+  SCP_CMD "holidays.json" "${SSH_HOST}:${remote_tmp}/holidays.json.new"
   local ts remote_tmp is_fresh
   ts="$(date +%Y%m%d-%H%M%S)"
   remote_tmp="${REMOTE_DIR}/tmp"
@@ -194,11 +196,13 @@ cmd_deploy() {
              if [ -f ${REMOTE_DIR}/config.yaml ]; then mv ${REMOTE_DIR}/config.yaml ${remote_tmp}/config.yaml.bak-${ts}; fi
              mv ${remote_tmp}/${REMOTE_BIN}.new ${REMOTE_DIR}/${REMOTE_BIN}
              mv ${remote_tmp}/config.yaml.new ${REMOTE_DIR}/config.yaml
+             mv ${remote_tmp}/holidays.json.new ${REMOTE_DIR}/holidays.json
              cd ${remote_tmp} && ls -t ${REMOTE_BIN}.bak-* 2>/dev/null | tail -n +4 | xargs -r rm -f"
   else
     SSH_CMD "chmod +x ${remote_tmp}/${REMOTE_BIN}.new
              mv ${REMOTE_DIR}/${REMOTE_BIN} ${remote_tmp}/${REMOTE_BIN}.bak-${ts}
              mv ${remote_tmp}/${REMOTE_BIN}.new ${REMOTE_DIR}/${REMOTE_BIN}
+             mv ${remote_tmp}/holidays.json.new ${REMOTE_DIR}/holidays.json
              cd ${remote_tmp} && ls -t ${REMOTE_BIN}.bak-* 2>/dev/null | tail -n +4 | xargs -r rm -f"
   fi
   echo "    新二进制已就位（旧版备份 ${remote_tmp}/${REMOTE_BIN}.bak-${ts}，保留最近 3 份）"

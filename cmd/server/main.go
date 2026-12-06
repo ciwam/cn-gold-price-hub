@@ -115,7 +115,7 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	log.Printf("交易日历就绪（周末规则 + %s）", cfg.HolidaysPath)
+	log.Printf("交易日历就绪: %s（%d 条节假日）", cfg.HolidaysPath, len(cal.Holidays))
 
 	st, err := store.Open(cfg.DataDir)
 	if err != nil {
