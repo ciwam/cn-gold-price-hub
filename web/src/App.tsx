@@ -1,11 +1,35 @@
+import { useEffect, useState } from "react";
 import { usePoll } from "./usePoll";
 import type { PriceItem } from "./types";
 import { symbolName } from "./types";
 import { PriceSection, fmtTime, sourceName } from "./components";
+import { Sparkline } from "./Sparkline";
+
+interface RecycleEstimateRow {
+  kind: string;
+  lo: number;
+  hi: number;
+  note: string;
+}
+
+interface RecycleResponse {
+  anchors: Record<string, number>;
+  ranges: RecycleEstimateRow[];
+  as_of: string;
+}
 
 export default function App() {
   const { prices, session, offline } = usePoll();
+  const [recycle, setRecycle] = useState<RecycleResponse | null>(null);
   const items = prices?.items ?? [];
+
+  // 回收估算随轮询一起刷新
+  useEffect(() => {
+    fetch("/api/recycle-estimate")
+      .then((r) => (r.ok ? r.json() : null))
+      .then(setRecycle)
+      .catch(() => {});
+  }, [prices?.updated_at]);
 
   // 头部主锚：优先 SGE.AU9999；非交易时段（如周末）无该值时降级到
   // 工行积存金或任意一条，避免误显示「加载中」（方案 §2.0 主锚 + 降级）
@@ -65,6 +89,15 @@ export default function App() {
       <PriceSection title="国际行情" items={intl} note="美元/盎司，上游行情约 15 分钟延迟" />
       <PriceSection title="上金所行情" items={[...sgeRest, ...shau]} />
 
+      {/* 走势图（M3）：SGE Au99.99 日 K（7天/30天/1年） */}
+      <section className="section">
+        <h2>金价走势</h2>
+        <p className="section-note">上海黄金交易所 Au99.99 每日收盘价（官方日 K）</p>
+        <div className="card">
+          <Sparkline symbol="SGE.AU9999" name="黄金 9999（Au99.99）" />
+        </div>
+      </section>
+
       <PriceSection
         title="银行投资金条"
         items={bankBars}
@@ -80,6 +113,40 @@ export default function App() {
       <PriceSection title="品牌投资金条" items={brandBars} />
       <PriceSection title="品牌回收 / 换购" items={brandRecycle} note="现金回收与换购抵扣为不同口径" />
       <PriceSection title="市场回收参考" items={marketRecycle} note="来源为市场综合报价，仅供参考" />
+
+      {/* 回收估算（M3）：SGE−价差区间，随主锚刷新 */}
+      <section className="section">
+        <h2>黄金回收参考价</h2>
+        <p className="section-note">
+          按「上金所 Au99.99 − 回收价差」估算
+          {recycle?.anchors["SGE.AU9999"] != null && (
+            <>（锚点 {recycle.anchors["SGE.AU9999"].toFixed(2)} 元/克）</>
+          )}
+        </p>
+        {recycle && recycle.ranges.length > 0 ? (
+          <div className="grid">
+            {recycle.ranges.map((r) => (
+              <div className="card" key={r.kind}>
+                <div className="price-name">
+                  {r.kind === "bank" ? "银行回收" : "品牌回收"}
+                  <span className="badge">估算</span>
+                </div>
+                <div className="price-value">
+                  {r.lo.toFixed(2)} ~ {r.hi.toFixed(2)}
+                  <span className="price-unit"> 元/克</span>
+                </div>
+                <div className="price-meta">
+                  <span className="muted">误差可达 ±5 元/克，以实际报价为准</span>
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="card muted" style={{ padding: 14, fontSize: 13 }}>
+            暂无可用的回收估算（等待 Au99.99 报价）
+          </div>
+        )}
+      </section>
 
       <footer className="footer">
         <p>数据来源：{sources(items)} · 价格仅供参考，非投资建议，以各银行/品牌营业网点实际挂价为准</p>

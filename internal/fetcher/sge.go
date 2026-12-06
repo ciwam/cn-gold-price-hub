@@ -153,3 +153,55 @@ func (f *SGEFetcher) fetchSHAU(ctx context.Context, now time.Time) (PricePoint, 
 // sgeTableRowRe SHAU 表格行提取（实测 9 列：序号,日期,合约,场次,轮次,价格,买量,卖量,?）。
 var sgeTableRowRe = regexp.MustCompile(
 	`(?s)<tr[^>]*>\s*<td[^>]*>([^<]*)</td>\s*<td[^>]*>([^<]*)</td>\s*<td[^>]*>([^<]*)</td>\s*<td[^>]*>([^<]*)</td>\s*<td[^>]*>([^<]*)</td>\s*<td[^>]*>([^<]*)</td>\s*<td[^>]*>([^<]*)</td>\s*<td[^>]*>([^<]*)</td>\s*<td[^>]*>([^<]*)</td>`)
+
+// DailyK 日 K 数据行。
+type DailyK struct {
+	Date  string
+	Open  float64
+	Close float64
+	Low   float64
+	High  float64
+}
+
+// FetchDailyK 拉取 Au99.99 全量日 K（Dailyhq 一次返回 2016 至今）。
+func (f *SGEFetcher) FetchDailyK(ctx context.Context) ([]DailyK, error) {
+	raw, err := f.client.PostForm(ctx, sgeDailyURL, map[string][]string{"instid": {sgeInstidAu9999}})
+	if err != nil {
+		return nil, err
+	}
+	var resp struct {
+		Time [][]any `json:"time"` // [日期, 开, 收, 低, 高]
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return nil, fmt.Errorf("Dailyhq JSON: %w", err)
+	}
+	out := make([]DailyK, 0, len(resp.Time))
+	for _, row := range resp.Time {
+		if len(row) < 5 {
+			continue
+		}
+		date, _ := row[0].(string)
+		o, _ := anyFloat(row[1])
+		c, _ := anyFloat(row[2])
+		lo, _ := anyFloat(row[3])
+		h, _ := anyFloat(row[4])
+		if date == "" || c <= 0 {
+			continue
+		}
+		out = append(out, DailyK{Date: date, Open: o, Close: c, Low: lo, High: h})
+	}
+	return out, nil
+}
+
+func anyFloat(v any) (float64, bool) {
+	switch x := v.(type) {
+	case float64:
+		return x, true
+	case string:
+		var f float64
+		if _, err := fmt.Sscanf(x, "%f", &f); err == nil {
+			return f, true
+		}
+	}
+	return 0, false
+}

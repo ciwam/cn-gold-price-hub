@@ -119,8 +119,12 @@ func run(args []string) error {
 		cfg.Poll.SGE, cfg.Poll.Intl, cfg.Poll.ICBC, cfg.Poll.Brand)
 
 	srv := &http.Server{
-		Addr:              cfg.Server.Addr,
-		Handler:           rootHandler(api.Handler(api.Dependencies{DB: st, Cache: c, Cal: cal, FrontendPoll: cfg.FrontendPoll, IdlePoll: 60 * time.Second})),
+		Addr: cfg.Server.Addr,
+		Handler: rootHandler(api.Handler(api.Dependencies{
+			DB: st, Cache: c, Cal: cal,
+			FrontendPoll: cfg.FrontendPoll, IdlePoll: 60 * time.Second,
+			RecycleCfg: api.RecycleCfg{BankRange: cfg.RecycleEstimate.Bank, BrandRange: cfg.RecycleEstimate.Brand},
+		})),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 

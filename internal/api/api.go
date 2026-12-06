@@ -25,6 +25,7 @@ type Dependencies struct {
 	IdlePoll     time.Duration // 非交易时段建议间隔（60s）
 	LimiterR   float64          // 每 IP 限流速率（qps）
 	LimiterB   int              // 令牌桶容量
+	RecycleCfg RecycleCfg       // 回收估算价差配置
 }
 
 // Handler 注册全部 API 路由：/api/health、/api/prices、/api/prices/history、/api/session。
@@ -35,6 +36,7 @@ func Handler(deps Dependencies) http.Handler {
 	mux.HandleFunc("GET /api/prices", handlePrices(deps))
 	mux.HandleFunc("GET /api/prices/history", handleHistory(deps))
 	mux.HandleFunc("GET /api/session", handleSession(deps))
+	mux.HandleFunc("GET /api/recycle-estimate", handleRecycleEstimate(deps))
 
 	var h http.Handler = mux
 	h = rateLimit(deps.limiterParams())(h)
@@ -281,4 +283,45 @@ func writeError(w http.ResponseWriter, status int, code, msg string) {
 	writeJSON(w, status, map[string]any{
 		"error": map[string]string{"code": code, "message": msg},
 	})
+}
+
+// ---- /api/recycle-estimate ----
+
+type RecycleResponse struct {
+	Anchors  map[string]float64             `json:"anchors"`  // 锚点价（SGE.AU9999）
+	Ranges   []store.RecycleEstimate        `json:"ranges"`
+	AsOf     string                         `json:"as_of"`
+}
+
+// RecycleCfg 回收估算配置（银行/品牌两档价差区间）。
+type RecycleCfg struct {
+	BankRange  [2]float64
+	BrandRange [2]float64
+}
+
+func handleRecycleEstimate(deps Dependencies) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		row, err := deps.DB.PriceBySymbol("SGE.AU9999")
+		if err != nil {
+			writeJSON(w, http.StatusOK, RecycleResponse{
+				Anchors: map[string]float64{},
+				Ranges:  []store.RecycleEstimate{},
+				AsOf:    time.Now().In(calendar.Cst).Format(time.RFC3339),
+			})
+			return
+		}
+		bank := deps.RecycleCfg.BankRange
+		if bank == [2]float64{} {
+			bank = [2]float64{10, 30}
+		}
+		brand := deps.RecycleCfg.BrandRange
+		if brand == [2]float64{} {
+			brand = [2]float64{10, 25}
+		}
+		writeJSON(w, http.StatusOK, RecycleResponse{
+			Anchors: map[string]float64{"SGE.AU9999": row.Price},
+			Ranges:  store.CalcRecycleEstimate(row.Price, bank, brand),
+			AsOf:    time.Now().In(calendar.Cst).Format(time.RFC3339),
+		})
+	}
 }

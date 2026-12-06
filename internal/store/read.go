@@ -108,3 +108,67 @@ type SourceHealth struct {
 	LastSuccessAt    string `json:"last_success_at"`
 	ConsecutiveFails int    `json:"consecutive_fails"`
 }
+
+// HistoryInsert 日 K 插入（backfill 用）。
+type HistoryInsert struct {
+	Source    string
+	Symbol    string
+	PriceType string
+	TradeDate string
+	Ts        string
+	Price     float64
+}
+
+// InsertHistoryDaily 批量插入日 K（幂等：同主键忽略）。
+func (s *Store) InsertHistoryDaily(points []HistoryInsert) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	stmt, err := tx.Prepare(`INSERT OR IGNORE INTO price_history
+		(source, symbol, price_type, trade_date, ts, price) VALUES (?, ?, ?, ?, ?, ?)`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for _, p := range points {
+		if _, err := stmt.Exec(p.Source, p.Symbol, p.PriceType, p.TradeDate, p.Ts, p.Price); err != nil {
+			return fmt.Errorf("insert %s %s: %w", p.Symbol, p.TradeDate, err)
+		}
+	}
+	return tx.Commit()
+}
+
+// RecycleEstimateInput 回收估算所需输入。
+type RecycleEstimateInput struct {
+	Au9999Price float64 // SGE.AU9999 最新价
+}
+
+// RecycleEstimate 回收参考区间（方案 §2.4 钉死：SGE−[X,Y]，按档分区间）。
+type RecycleEstimate struct {
+	Kind  string  `json:"kind"`  // bank / brand
+	Lo    float64 `json:"lo"`
+	Hi    float64 `json:"hi"`
+	Note  string  `json:"note"`
+}
+
+// CalcRecycleEstimate 基于主锚价计算回收区间。
+func CalcRecycleEstimate(au9999 float64, bankRange, brandRange [2]float64) []RecycleEstimate {
+	return []RecycleEstimate{
+		{Kind: "bank", Lo: au9999 - bankRange[1], Hi: au9999 - bankRange[0],
+			Note: "银行回购参考区间（估算），以银行实际报价为准"},
+		{Kind: "brand", Lo: au9999 - brandRange[1], Hi: au9999 - brandRange[0],
+			Note: "品牌现金回收参考区间（估算），以品牌门店实际报价为准"},
+	}
+}
+
+// PriceBySymbol 单品种最新价。
+func (s *Store) PriceBySymbol(symbol string) (PriceRow, error) {
+	var r PriceRow
+	err := s.db.QueryRow(`SELECT source, symbol, price_type, weight, price, currency, unit,
+		quote_time, trade_date, updated_at FROM prices WHERE symbol = ? LIMIT 1`, symbol).
+		Scan(&r.Source, &r.Symbol, &r.PriceType, &r.Weight, &r.Price,
+			&r.Currency, &r.Unit, &r.QuoteTime, &r.TradeDate, &r.UpdatedAt)
+	return r, err
+}

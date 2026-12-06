@@ -68,6 +68,8 @@ func (s *Scheduler) Start(ctx context.Context) {
 	go s.runTicker(ctx, "brand-tick", s.cfg.Poll.Brand, s.tickBrand)
 	// 日更档：每分钟检查一次 cron 时刻（10:30 主任务 / 14:00 补抓 / 11:00+15:00 回收文章）
 	go s.runTicker(ctx, "daily-tick", time.Minute, s.tickDaily)
+	// 日 K 增量回填（每日 16:30，tickSGEHistory 内部判断时刻）
+	go s.runTicker(ctx, "sge-history-tick", time.Minute, s.tickSGEHistory)
 	// 启动时立即跑一轮实时抓取（不等第一个 tick）
 	go s.tickRealtime(ctx)
 	go s.tickICBC(ctx)
@@ -211,6 +213,56 @@ func (s *Scheduler) dailyTasks() []dailyTask {
 		}, times: []string{"10:30", "14:00"}},
 		{source: "huangjinjiage", symbols: s.registry["huangjinjiage"].Symbols(), times: []string{"10:30", "11:00", "15:00"}},
 	}
+}
+
+// tickSGEHistory 每日 16:30 增量回填 SGE 日 K（幂等，INSERT OR IGNORE）。
+func (s *Scheduler) tickSGEHistory(ctx context.Context) {
+	key := "sge-history"
+	today := time.Now().In(calendar.Cst).Format("2006-01-02")
+	hm := time.Now().In(calendar.Cst).Format("15:04")
+	if hm != "16:30" {
+		return
+	}
+	s.mu.Lock()
+	done := s.lastRunDaily[key] == today
+	s.mu.Unlock()
+	if done {
+		return
+	}
+	if err := backfillSGEHistory(ctx, s.st, 30, s.registry["sge"]); err != nil {
+		s.alerter.Send(ctx, "backfill", fmt.Sprintf("[sge-history] 增量回填失败: %v", err))
+	} else {
+		log.Printf("[scheduler] SGE 日 K 增量回填完成 %s", today)
+	}
+	s.mu.Lock()
+	s.lastRunDaily[key] = today
+	s.mu.Unlock()
+}
+
+// backfillSGEHistory 拉取 Dailyhq 最近 days 自然日的日 K 并写入（供调度与 backfill 命令共用）。
+func backfillSGEHistory(ctx context.Context, st *store.Store, days int, f fetcher.Fetcher) error {
+	sgeF, ok := f.(interface {
+		FetchDailyK(ctx context.Context) ([]fetcher.DailyK, error)
+	})
+	if !ok {
+		return fmt.Errorf("sge fetcher 不支持 FetchDailyK")
+	}
+	rows, err := sgeF.FetchDailyK(ctx)
+	if err != nil {
+		return err
+	}
+	cutoff := time.Now().AddDate(0, 0, -days).Format("2006-01-02")
+	points := make([]store.HistoryInsert, 0, len(rows))
+	for _, r := range rows {
+		if r.Date < cutoff || r.Close <= 0 {
+			continue
+		}
+		points = append(points, store.HistoryInsert{
+			Source: "sge", Symbol: "SGE.AU9999", PriceType: fetcher.PriceTypeExchangeBase,
+			TradeDate: r.Date, Ts: r.Date + "T15:30:00+08:00", Price: r.Close,
+		})
+	}
+	return st.InsertHistoryDaily(points)
 }
 
 func (s *Scheduler) tickDaily(ctx context.Context) {
