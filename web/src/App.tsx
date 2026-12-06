@@ -121,8 +121,8 @@ export default function App() {
       />
       <PriceSection title="品牌投资金条" items={brandBars} placeholder />
       {/* 回收 / 换购：品牌精确价 + 银行/品牌回购估算区间（银行无公开接口，SGE−价差估算） */}
-      <PriceSection title="品牌回收 / 换购" items={brandRecycle} note="现金回收与换购抵扣为不同口径" />
-      <PriceSection title="市场回收参考" items={marketRecycle} note="来源为市场综合报价，仅供参考" />
+      <PriceSection title="品牌回收 / 换购" items={brandRecycle} note="现金回收与换购抵扣为不同口径" placeholder />
+      <PriceSection title="市场回收参考" items={marketRecycle} note="来源为市场综合报价，仅供参考" placeholder />
       <section className="section">
         <h2>银行回购参考</h2>
         <p className="section-note">
