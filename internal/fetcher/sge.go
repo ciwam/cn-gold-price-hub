@@ -64,7 +64,9 @@ func (f *SGEFetcher) Fetch(ctx context.Context, symbols []string) (map[string]Pr
 }
 
 // fetchQuotations 分时接口：{times[], data[], min, max, now, heyue, delaystr}。
-// 价格在 data 数组（方案 §五 已知：盘后部分点为 0 需过滤；delaystr 时间异常不可依赖）。
+// 价格在 data 数组（方案 §五 已知：盘后部分点为 0 需过滤）。
+// 非交易时段日盘段会填充静态占位价（实测周日 09:00 起 391 个点全是同一假值），
+// 以 delaystr（数据真实截止时刻）为锚恢复每点的绝对时间，只取 <= delaystr 的点。
 func (f *SGEFetcher) fetchQuotations(ctx context.Context, now time.Time) (PricePoint, error) {
 	form := map[string][]string{"instid": {sgeInstidAu9999}}
 	raw, err := f.client.PostForm(ctx, sgeQuotURL, form)
@@ -72,43 +74,88 @@ func (f *SGEFetcher) fetchQuotations(ctx context.Context, now time.Time) (PriceP
 		return PricePoint{}, err
 	}
 	var resp struct {
-		Times []string `json:"times"`
-		Data  []string `json:"data"` // 字符串数组（实测）
-		Now   string   `json:"now"`
+		Times    []string `json:"times"`
+		Data     []string `json:"data"` // 字符串数组（实测）
+		Now      string   `json:"now"`
+		DelayStr string   `json:"delaystr"` // "2026年12月07日 02:29:54"
 	}
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		return PricePoint{}, fmt.Errorf("JSON: %w", err)
 	}
-	// 取最后一个非零价
-	price := 0.0
-	lastTime := ""
-	for i := len(resp.Data) - 1; i >= 0; i-- {
-		p, err := strconv.ParseFloat(strings.TrimSpace(resp.Data[i]), 64)
-		if err == nil && p > 0 && i < len(resp.Times) {
-			price = p
-			lastTime = resp.Times[i]
-			break
-		}
+	cutoff, err := parseSGEDelayStr(resp.DelayStr)
+	if err != nil {
+		return PricePoint{}, fmt.Errorf("解析 delaystr %q: %w", resp.DelayStr, err)
 	}
-	if price <= 0 {
-		return PricePoint{}, fmt.Errorf("data 全为空/0")
+	price, lastTime, err := pickSGELastValid(resp.Times, resp.Data, cutoff)
+	if err != nil {
+		return PricePoint{}, err
 	}
-	// times 元素形如 "02:29:54"（夜盘跨日），日期取 trade_date 规则推断
-	quoteTime := now
-	if t, err := time.ParseInLocation("15:04:05", lastTime, Cst); err == nil {
-		y, m, d := now.In(Cst).Date()
-		candidate := time.Date(y, m, d, t.Hour(), t.Minute(), t.Second(), 0, Cst)
-		// 分时时间若晚于当前时刻超过 1 小时，说明是昨夜盘时间戳（跨日），回退一天
-		if candidate.Sub(now) > time.Hour {
-			candidate = candidate.AddDate(0, 0, -1)
-		}
-		quoteTime = candidate
-	}
+	quoteTime := reconstructSGEQuoteTime(lastTime, cutoff)
 	return PricePoint{
 		Source: f.Name(), Symbol: "SGE.AU9999", PriceType: PriceTypeExchangeBase,
 		Price: price, Currency: "CNY", Unit: "g",
 		QuoteTime: quoteTime, TradeDate: TradeDateOf(quoteTime), FetchedAt: now,
 	}, nil
+}
+
+// parseSGEDelayStr 解析 "2026年12月07日 02:29:54" → CST 绝对时刻。
+func parseSGEDelayStr(s string) (time.Time, error) {
+	return time.ParseInLocation("2006年01月02日 15:04:05", strings.TrimSpace(s), Cst)
+}
+
+// pickSGELastValid 在分时数组中取截止时刻前最后一个非零价。
+// times 为纯 HH:MM，按数组顺序跨午夜 +1 天恢复绝对时刻（首点 20:00 属 cutoff 前一日）。
+func pickSGELastValid(times, data []string, cutoff time.Time) (float64, string, error) {
+	// 首点日期锚定：数组总是夜盘 20:00 起（属 cutoff 前一晚），或日盘 09:00 起（属当天）。
+	// 20:00-23:59 → prev 日；00:00-15:30 → 当日。
+	firstDay := cutoff
+	if len(times) > 0 {
+		if t, err := time.ParseInLocation("15:04", times[0], Cst); err == nil && t.Hour() >= 20 {
+			firstDay = time.Date(cutoff.Year(), cutoff.Month(), cutoff.Day(), 0, 0, 0, 0, Cst).AddDate(0, 0, -1)
+		} else if err == nil {
+			firstDay = time.Date(cutoff.Year(), cutoff.Month(), cutoff.Day(), 0, 0, 0, 0, Cst)
+		}
+	}
+	day := firstDay
+	price := 0.0
+	lastTime := ""
+	var prevWall int // 前一点 wall 分钟数（-1 = 未知）
+	for i, tv := range times {
+		t, err := time.ParseInLocation("15:04", tv, Cst)
+		if err != nil {
+			continue
+		}
+		wall := t.Hour()*60 + t.Minute()
+		if i > 0 && prevWall >= 0 && wall < prevWall {
+			day = day.AddDate(0, 0, 1) // 跨午夜（夜盘 02:30 → 日盘 09:00 同日；仅 20:00→次日）
+		}
+		prevWall = wall
+		abs := time.Date(day.Year(), day.Month(), day.Day(), t.Hour(), t.Minute(), 0, 0, Cst)
+		if abs.After(cutoff) {
+			continue // 占位/未来点
+		}
+		if p, err := strconv.ParseFloat(strings.TrimSpace(data[i]), 64); err == nil && p > 0 {
+			price = p
+			lastTime = tv
+		}
+	}
+	if price <= 0 {
+		return 0, "", fmt.Errorf("截止 %s 前无有效报价", cutoff.Format("01-02 15:04"))
+	}
+	return price, lastTime, nil
+}
+
+// reconstructSGEQuoteTime 由末点 HH:MM 与 cutoff 日期恢复报价时刻（跨日回退与原逻辑一致）。
+func reconstructSGEQuoteTime(lastTime string, cutoff time.Time) time.Time {
+	if t, err := time.ParseInLocation("15:04:05", lastTime+":00", Cst); err == nil {
+		y, m, d := cutoff.Date()
+		candidate := time.Date(y, m, d, t.Hour(), t.Minute(), t.Second(), 0, Cst)
+		if candidate.Sub(cutoff) > time.Hour {
+			candidate = candidate.AddDate(0, 0, -1)
+		}
+		return candidate
+	}
+	return cutoff
 }
 
 // fetchSHAU 上海金基准价：HTML 表格行 [交易日期, 合约, 场次, 轮次, 价格, 申报量]。
