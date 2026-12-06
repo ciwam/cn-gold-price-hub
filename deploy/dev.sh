@@ -187,11 +187,11 @@ cmd_deploy() {
            cd ${remote_tmp} && ls -t ${REMOTE_BIN}.bak-* 2>/dev/null | tail -n +4 | xargs -r rm -f"
   echo "    新二进制已就位（旧版备份 ${remote_tmp}/${REMOTE_BIN}.bak-${ts}，保留最近 3 份）"
 
-  # 3. 更新服务：优雅停旧 → 启新（复用远程管理脚本）
+  # 3. 更新服务：优雅停旧 → 启新（复用远程管理脚本；首次部署也要先同步脚本）
+  remote_sync_manage_sh
   remote_manage stop || true
 
   bold "==> 启动远程服务 (:${REMOTE_PORT})"
-  remote_sync_manage_sh
   remote_manage start
 
   # 4. 健康检查
@@ -221,6 +221,7 @@ cmd_deploy() {
 # remote_sync_manage_sh 把远程管理脚本（start/stop/restart/status）上传到远程。
 # 启动逻辑放远程脚本内 nohup 执行（ssh 直接跑 nohup 会等待子进程输出管道）。
 remote_sync_manage_sh() {
+  mkdir -p "${DIST_DIR}"
   cat > "${DIST_DIR}/manage-remote.sh" <<MANAGESCRIPT
 #!/bin/bash
 # cn-gold-price-hub 远程服务管理（由 dev.sh deploy 自动生成/上传）
