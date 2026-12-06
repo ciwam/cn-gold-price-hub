@@ -1,0 +1,28 @@
+[Unit]
+Description=Gold Price Hub (中国金价查询)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# 按实际部署路径修改（tar.gz 解压目录）
+WorkingDirectory=/opt/gold-price-hub
+ExecStart=/opt/gold-price-hub/gold-price-hub
+Restart=always
+RestartSec=5
+# 优雅退出：SIGTERM → 停 ticker → flush JSONL → DB.Close()（方案 §七）
+KillSignal=SIGTERM
+TimeoutStopSec=15
+
+# 硬化：只读系统目录 + 私有 tmp + 非特权用户
+User=goldprice
+Group=goldprice
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+# data/ 与 logs/ 需要写权限
+ReadWritePaths=/opt/gold-price-hub/data /opt/gold-price-hub/logs
+
+[Install]
+WantedBy=multi-user.target

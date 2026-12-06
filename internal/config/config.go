@@ -31,6 +31,12 @@ type RecycleEstimate struct {
 	Brand [2]float64 `yaml:"brand"`
 }
 
+// Upstreams 备用源开关（降级链，方案 §四）。
+type Upstreams struct {
+	// Eastmoney 东财备用源（境内实测可达时启用；默认关，海外网络不可达）
+	Eastmoney bool `yaml:"eastmoney"`
+}
+
 type Config struct {
 	Server          Server          `yaml:"server"`
 	DataDir         string          `yaml:"data_dir"`
@@ -39,6 +45,7 @@ type Config struct {
 	FrontendPoll    time.Duration   `yaml:"frontend_poll"`
 	Alerts          Alerts          `yaml:"alerts"`
 	RecycleEstimate RecycleEstimate `yaml:"recycle_estimate"`
+	Upstreams       Upstreams       `yaml:"upstreams"`
 }
 
 func defaults() Config {

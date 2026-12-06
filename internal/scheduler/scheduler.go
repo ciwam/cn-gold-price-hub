@@ -179,7 +179,7 @@ func (s *Scheduler) tickRealtime(ctx context.Context) {
 }
 
 func (s *Scheduler) tickIntl(ctx context.Context) {
-	s.fetchAndStore(ctx, "sina", []string{"XAU.USD", "XAU.GC"})
+	s.fetchAndStore(ctx, "intl", []string{"XAU.USD", "XAU.GC"})
 }
 
 func (s *Scheduler) tickICBC(ctx context.Context) {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"github.com/ciwang/gold-price-hub/internal/calendar"
 	"github.com/ciwang/gold-price-hub/internal/config"
 	"github.com/ciwang/gold-price-hub/internal/fetcher"
+	"github.com/ciwang/gold-price-hub/internal/ops"
 	"github.com/ciwang/gold-price-hub/internal/scheduler"
 	"github.com/ciwang/gold-price-hub/internal/store"
 	"github.com/ciwang/gold-price-hub/internal/webui"
@@ -30,7 +32,7 @@ func main() {
 	}
 }
 
-func buildRegistry() map[string]fetcher.Fetcher {
+func buildRegistry(cfg *config.Config) map[string]fetcher.Fetcher {
 	// sina 双 Referer 场景：sge tick 与 intl tick 共用一个 fetcher，Referer 取 sina 系
 	sinaClient := fetcher.NewHTTPClient(fetcher.DecorateOptions{
 		Timeout: 3 * time.Second, HostLimit: 1.0 / 5.0, HostBurst: 1,
@@ -51,15 +53,35 @@ func buildRegistry() map[string]fetcher.Fetcher {
 	defaultClient := fetcher.NewHTTPClient(fetcher.DecorateOptions{
 		Timeout: 5 * time.Second, HostLimit: 1.0 / 10.0, HostBurst: 1,
 	})
-	return map[string]fetcher.Fetcher{
-		"sina":          fetcher.NewSinaFetcher(sinaClient),
+	tencentClient := fetcher.NewHTTPClient(fetcher.DecorateOptions{
+		Timeout: 3 * time.Second, HostLimit: 1.0 / 5.0, HostBurst: 1,
+	})
+
+	sina := fetcher.NewSinaFetcher(sinaClient)
+	sge := fetcher.NewSGEFetcher(sgeClient)
+
+	registry := map[string]fetcher.Fetcher{
 		"icbc":          fetcher.NewICBCFetcher(defaultClient),
 		"jijinhao":      fetcher.NewJijinhaoFetcher(jijinhaoClient),
 		"brand":         fetcher.NewBrandFetcher(brandClient),
 		"huangjinjiage": fetcher.NewHJJJFetcher(defaultClient),
-		"sge":           fetcher.NewSGEFetcher(sgeClient),
 		"jd":            fetcher.NewJDFetcher(defaultClient),
+		// 降级链（方案 §四 钉死，按品种分链）：
+		//   SGE 现货 新浪 → SGE 官网 → 东财（upstreams.eastmoney 启用时）
+		//   国际盘 新浪 → 腾讯
+		"sina": sina,
+		"sge":  sge,
+		"intl": fetcher.NewChainFetcher("intl", sina, fetcher.NewTencentFetcher(tencentClient)),
 	}
+	if cfg.Upstreams.Eastmoney {
+		emClient := fetcher.NewHTTPClient(fetcher.DecorateOptions{
+			Timeout: 5 * time.Second, HostLimit: 1.0 / 10.0, HostBurst: 1,
+			Headers: map[string]string{"Referer": "https://quote.eastmoney.com/"},
+		})
+		registry["sge-spot"] = fetcher.NewChainFetcher("sge-spot", sina, sge,
+			fetcher.NewEastmoneyFetcher(emClient))
+	}
+	return registry
 }
 
 // rootHandler /api 走 API，其余走 embed 的前端静态文件。
@@ -91,6 +113,8 @@ func run(args []string) error {
 	if err := os.MkdirAll(cfg.LogDir, 0o755); err != nil {
 		return fmt.Errorf("创建日志目录 %s: %w", cfg.LogDir, err)
 	}
+	// 应用日志按天滚动 logs/app-YYYYMMDD.log（方案 §四 钉死）
+	log.SetOutput(io.MultiWriter(os.Stderr, ops.NewRotatingLogger(cfg.LogDir)))
 	log.Printf("配置加载完成: addr=%s data=%s logs=%s", cfg.Server.Addr, cfg.DataDir, cfg.LogDir)
 
 	cal, err := calendar.Load(*holidaysPath)
@@ -109,8 +133,17 @@ func run(args []string) error {
 	jsonl := store.NewJSONLLogger(cfg.LogDir)
 	cacheTTL := 3 * cfg.Poll.SGE // stale = 3×抓取周期（15s）
 	c := cache.New(cacheTTL)
-	registry := buildRegistry()
+	registry := buildRegistry(cfg)
 	sched := scheduler.New(cfg, cal, c, st, jsonl, registry)
+
+	// 运维任务：日志 gzip 归档（00:05，保留 90 天）+ SQLite 每日备份（00:10，保留 30 天）
+	opsCtx, opsStop := context.WithCancel(context.Background())
+	defer opsStop()
+	go (&ops.Archiver{LogDir: cfg.LogDir, KeepDays: 90}).Run(opsCtx)
+	go (&ops.Backup{
+		DBPath: filepath.Join(cfg.DataDir, "gold.db"),
+		Dir:    filepath.Join(cfg.DataDir, "backups"), KeepDays: 30,
+	}).Run(opsCtx)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
