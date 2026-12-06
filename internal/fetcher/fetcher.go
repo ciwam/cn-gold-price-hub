@@ -50,9 +50,18 @@ func (e *ValidateErr) Error() string {
 // ErrStale 由 decorator 标记：来源连续失败超阈值，数据不可信。
 var ErrStale = errors.New("source stale")
 
+func min2(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
 // Fetcher 所有数据源的统一接口。返回 map 以 symbol 为键；
 // 部分成功部分失败时返回已成功的部分与合并后的 error。
 type Fetcher interface {
 	Name() string
+	// Symbols 该 fetcher 支持的全部规范 symbol（fetchtest 默认全集）。
+	Symbols() []string
 	Fetch(ctx context.Context, symbols []string) (map[string]PricePoint, error)
 }

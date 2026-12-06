@@ -1,0 +1,155 @@
+package fetcher
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// SGEFetcher 上海黄金交易所官网接口（方案 §2.1/§四）。
+// graph/quotations 分钟级分时；shanghaiAuAuto 上海金基准价 HTML；Dailyhq 日 K。
+type SGEFetcher struct {
+	client *HTTPClient
+}
+
+func NewSGEFetcher(client *HTTPClient) *SGEFetcher {
+	return &SGEFetcher{client: client}
+}
+
+func (f *SGEFetcher) Name() string { return "sge" }
+
+func (f *SGEFetcher) Symbols() []string {
+	return []string{"SGE.AU9999", "SGE.SHAU"}
+}
+
+const (
+	sgeQuotURL      = "https://www.sge.com.cn/graph/quotations"    // POST instid=Au99.99
+	sgeShauURL      = "https://www.sge.com.cn/sjzx/shanghaiAuAuto" // GET ?start_date=&end_date=
+	sgeDailyURL     = "https://www.sge.com.cn/graph/Dailyhq"       // POST instid=Au99.99（历史回填）
+	sgeInstidAu9999 = "Au99.99"
+)
+
+func (f *SGEFetcher) Fetch(ctx context.Context, symbols []string) (map[string]PricePoint, error) {
+	now := time.Now()
+	out := make(map[string]PricePoint)
+	var errs []string
+	want := make(map[string]bool)
+	for _, s := range symbols {
+		want[s] = true
+	}
+	if want["SGE.AU9999"] {
+		p, err := f.fetchQuotations(ctx, now)
+		if err != nil {
+			errs = append(errs, "quotations: "+err.Error())
+		} else {
+			out["SGE.AU9999"] = p
+		}
+	}
+	if want["SGE.SHAU"] {
+		p, err := f.fetchSHAU(ctx, now)
+		if err != nil {
+			errs = append(errs, "shau: "+err.Error())
+		} else {
+			out["SGE.SHAU"] = p
+		}
+	}
+	if len(out) == 0 && len(errs) > 0 {
+		return nil, fmt.Errorf("sge 全部失败: %s", strings.Join(errs, "; "))
+	}
+	return out, nil
+}
+
+// fetchQuotations 分时接口：{times[], data[], min, max, now, heyue, delaystr}。
+// 价格在 data 数组（方案 §五 已知：盘后部分点为 0 需过滤；delaystr 时间异常不可依赖）。
+func (f *SGEFetcher) fetchQuotations(ctx context.Context, now time.Time) (PricePoint, error) {
+	form := map[string][]string{"instid": {sgeInstidAu9999}}
+	raw, err := f.client.PostForm(ctx, sgeQuotURL, form)
+	if err != nil {
+		return PricePoint{}, err
+	}
+	var resp struct {
+		Times []string `json:"times"`
+		Data  []string `json:"data"` // 字符串数组（实测）
+		Now   string   `json:"now"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return PricePoint{}, fmt.Errorf("JSON: %w", err)
+	}
+	// 取最后一个非零价
+	price := 0.0
+	lastTime := ""
+	for i := len(resp.Data) - 1; i >= 0; i-- {
+		p, err := strconv.ParseFloat(strings.TrimSpace(resp.Data[i]), 64)
+		if err == nil && p > 0 && i < len(resp.Times) {
+			price = p
+			lastTime = resp.Times[i]
+			break
+		}
+	}
+	if price <= 0 {
+		return PricePoint{}, fmt.Errorf("data 全为空/0")
+	}
+	// times 元素形如 "02:29:54"（夜盘跨日），日期取 trade_date 规则推断
+	quoteTime := now
+	if t, err := time.ParseInLocation("15:04:05", lastTime, Cst); err == nil {
+		y, m, d := now.In(Cst).Date()
+		candidate := time.Date(y, m, d, t.Hour(), t.Minute(), t.Second(), 0, Cst)
+		// 分时时间若晚于当前时刻超过 1 小时，说明是昨夜盘时间戳（跨日），回退一天
+		if candidate.Sub(now) > time.Hour {
+			candidate = candidate.AddDate(0, 0, -1)
+		}
+		quoteTime = candidate
+	}
+	return PricePoint{
+		Source: f.Name(), Symbol: "SGE.AU9999", PriceType: PriceTypeExchangeBase,
+		Price: price, Currency: "CNY", Unit: "g",
+		QuoteTime: quoteTime, TradeDate: TradeDateOf(quoteTime), FetchedAt: now,
+	}, nil
+}
+
+// fetchSHAU 上海金基准价：HTML 表格行 [交易日期, 合约, 场次, 轮次, 价格, 申报量]。
+// 仲裁锚点取最近交易日的早盘第 1 轮定价（方案 §四：取 10:15 上午价）。
+func (f *SGEFetcher) fetchSHAU(ctx context.Context, now time.Time) (PricePoint, error) {
+	end := now.In(Cst).Format("2006-01-02")
+	start := now.In(Cst).AddDate(0, 0, -7).Format("2006-01-02")
+	raw, err := f.client.Get(ctx, sgeShauURL+"?start_date="+start+"&end_date="+end)
+	if err != nil {
+		return PricePoint{}, err
+	}
+	var price float64
+	var tradeDate string
+	for _, r := range sgeTableRowRe.FindAllStringSubmatch(string(raw), -1) {
+		// 9 列：r[1]=序号 r[2]=日期 r[3]=合约 r[4]=场次 r[5]=轮次 r[6]=价格
+		if strings.TrimSpace(r[3]) != "SHAU" {
+			continue
+		}
+		if strings.Contains(r[4], "早盘") && strings.TrimSpace(r[5]) == "1" {
+			p, err := strconv.ParseFloat(strings.TrimSpace(r[6]), 64)
+			if err != nil || p <= 0 {
+				continue
+			}
+			price = p
+			tradeDate = strings.TrimSpace(r[2])
+		}
+	}
+	if price <= 0 {
+		return PricePoint{}, fmt.Errorf("未找到早盘 SHAU 定价")
+	}
+	quoteTime := now
+	if t, err := time.ParseInLocation("2006-01-02", tradeDate, Cst); err == nil {
+		quoteTime = t
+	}
+	return PricePoint{
+		Source: f.Name(), Symbol: "SGE.SHAU", PriceType: PriceTypeSHAU,
+		Price: price, Currency: "CNY", Unit: "g",
+		QuoteTime: quoteTime, TradeDate: tradeDate, FetchedAt: now,
+	}, nil
+}
+
+// sgeTableRowRe SHAU 表格行提取（实测 9 列：序号,日期,合约,场次,轮次,价格,买量,卖量,?）。
+var sgeTableRowRe = regexp.MustCompile(
+	`(?s)<tr[^>]*>\s*<td[^>]*>([^<]*)</td>\s*<td[^>]*>([^<]*)</td>\s*<td[^>]*>([^<]*)</td>\s*<td[^>]*>([^<]*)</td>\s*<td[^>]*>([^<]*)</td>\s*<td[^>]*>([^<]*)</td>\s*<td[^>]*>([^<]*)</td>\s*<td[^>]*>([^<]*)</td>\s*<td[^>]*>([^<]*)</td>`)

@@ -58,13 +58,38 @@ func NewHTTPClient(opts DecorateOptions) *HTTPClient {
 		limiter: make(map[string]*rate.Limiter),
 		limit:   opts.HostLimit,
 		burst:   opts.HostBurst,
-		headers: opts.Headers,
-		rng:     rand.New(rand.NewSource(time.Now().UnixNano())),
+		headers: mergeHeaders(opts.Headers, map[string]string{
+			"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+		}),
+		rng: rand.New(rand.NewSource(time.Now().UnixNano())),
 	}
+}
+
+func mergeHeaders(base, extra map[string]string) map[string]string {
+	out := make(map[string]string, len(base)+len(extra))
+	for k, v := range base {
+		out[k] = v
+	}
+	for k, v := range extra {
+		out[k] = v
+	}
+	return out
 }
 
 // SetJitter 开启错峰抖动（日更源首次请求前随机延迟 0-5min）。
 func (c *HTTPClient) SetJitter(on bool) { c.jitter = on }
+
+// SetHeaders 覆盖/追加默认请求头（如 sina/sge 需要的 Referer）。
+func (c *HTTPClient) SetHeaders(h map[string]string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.headers == nil {
+		c.headers = make(map[string]string)
+	}
+	for k, v := range h {
+		c.headers[k] = v
+	}
+}
 
 func (c *HTTPClient) limiterFor(host string) *rate.Limiter {
 	c.mu.Lock()
