@@ -31,25 +31,22 @@ export default function App() {
       .catch(() => {});
   }, [prices?.updated_at]);
 
-  // 头部主锚：优先 SGE.AU9999；非交易时段（如周末）无该值时降级到
-  // 工行积存金，再退到其它合理的国内克价品种（方案 §2.0 主锚 + 降级）。
+  // 头部主锚：优先 SGE.AU9999；非交易时段（如周末）无该值时退到其它合理的
+  // 国内克价品种（方案 §2.0 主锚 + 降级）。
   // 兜底白名单：换购抵扣/回收/国际盘(USD)等口径不能当「今日金价」展示。
   const HEADLINE_FALLBACK_TYPES = new Set([
     "exchange_base",
-    "bank_accumulation",
-    "bank_paper_gold",
+    "bank_investment_bar",
     "shau_benchmark",
   ]);
   const headline =
     items.find((i) => i.symbol === "SGE.AU9999") ??
-    items.find((i) => i.symbol === "BANK.ICBC.ACCUM") ??
     items.find((i) => HEADLINE_FALLBACK_TYPES.has(i.price_type) && i.currency === "CNY" && !i.stale);
   const headlineIsAnchor = headline?.symbol === "SGE.AU9999";
   const intl = items.filter((i) => i.price_type === "intl" || i.symbol === "SHFE.AU0");
   const sgeRest = items.filter((i) => i.price_type === "exchange_base" && i.symbol !== "SGE.AU9999");
   const shau = items.filter((i) => i.price_type === "shau_benchmark");
   const bankBars = items.filter((i) => i.price_type === "bank_investment_bar");
-  const bankOthers = items.filter((i) => i.price_type === "bank_accumulation" || i.price_type === "bank_paper_gold");
   const brandRetail = items.filter((i) => i.price_type === "brand_retail");
   const brandBars = items.filter((i) => i.price_type === "brand_investment_bar");
   const brandRecycle = items.filter((i) => i.price_type === "brand_recycle" || i.price_type === "brand_exchange_deduct");
@@ -111,8 +108,6 @@ export default function App() {
         note="银行每日上午更新挂牌价；不区分克重规格，以银行网点实际挂价为准"
         placeholder
       />
-      <PriceSection title="银行积存金 / 纸黄金" items={bankOthers} note="积存金赎回与纸黄金买卖为不同业务，买入价即客户卖出所得" placeholder />
-
       <PriceSection
         title="品牌零售挂牌"
         items={brandRetail}

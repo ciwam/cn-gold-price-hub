@@ -64,7 +64,6 @@ func (s *Scheduler) Start(ctx context.Context) {
 	// 实时档 ticker
 	go s.runTicker(ctx, "sge-tick", s.cfg.Poll.SGE, s.tickRealtime)
 	go s.runTicker(ctx, "intl-tick", s.cfg.Poll.Intl, s.tickIntl)
-	go s.runTicker(ctx, "icbc-tick", s.cfg.Poll.ICBC, s.tickICBC)
 	go s.runTicker(ctx, "brand-tick", s.cfg.Poll.Brand, s.tickBrand)
 	// 日更档：每分钟检查一次 cron 时刻（10:30 主任务 / 14:00 补抓 / 11:00+15:00 回收文章）
 	go s.runTicker(ctx, "daily-tick", time.Minute, func(c context.Context) { s.tickDaily(c) })
@@ -74,7 +73,6 @@ func (s *Scheduler) Start(ctx context.Context) {
 	go s.bootstrapHistory(ctx)
 	// 启动时立即跑一轮实时抓取（不等第一个 tick）
 	go s.tickRealtime(ctx)
-	go s.tickICBC(ctx)
 	go s.tickBrand(ctx)
 	// 启动时立即跑一轮日更抓取（银行金条/品牌零售/SHAU 周末也能拿到最近数据）
 	go s.tickDaily(ctx, true)
@@ -219,10 +217,6 @@ func (s *Scheduler) tickRealtime(ctx context.Context) {
 
 func (s *Scheduler) tickIntl(ctx context.Context) {
 	s.fetchAndStore(ctx, "intl", []string{"XAU.USD", "XAU.GC"})
-}
-
-func (s *Scheduler) tickICBC(ctx context.Context) {
-	s.fetchAndStore(ctx, "icbc", []string{"BANK.ICBC.ACCUM"})
 }
 
 func (s *Scheduler) tickBrand(ctx context.Context) {
