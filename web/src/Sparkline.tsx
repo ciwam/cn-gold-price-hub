@@ -29,14 +29,24 @@ export function Sparkline({ symbols }: { symbols: { symbol: string; name: string
     setPoints(null);
     setErr(false);
     setHoverIdx(null);
-    fetch(`/api/prices/history?symbol=${encodeURIComponent(symbol.symbol)}&days=${days}`)
-      .then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
-      .then((d) => {
+    // 429 时退避重试（与 usePoll 一致），最多 3 次
+    const fetchHistory = async (attempt: number) => {
+      try {
+        const r = await fetch(`/api/prices/history?symbol=${encodeURIComponent(symbol.symbol)}&days=${days}`);
+        if (r.status === 429 && attempt < 3) {
+          setTimeout(() => {
+            if (!cancelled) fetchHistory(attempt + 1);
+          }, 1000 * 2 ** attempt);
+          return;
+        }
+        if (!r.ok) throw new Error(String(r.status));
+        const d = await r.json();
         if (!cancelled) setPoints(d.points ?? []);
-      })
-      .catch(() => {
+      } catch {
         if (!cancelled) setErr(true);
-      });
+      }
+    };
+    fetchHistory(0);
     return () => {
       cancelled = true;
     };
