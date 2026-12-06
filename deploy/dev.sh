@@ -173,18 +173,33 @@ cmd_deploy() {
 
   bold "==> 上传到远程 ${REMOTE_DIR}"
   SSH_CMD "mkdir -p ${REMOTE_DIR}/data ${REMOTE_DIR}/logs ${REMOTE_DIR}/tmp"
-  local ts remote_tmp
+  local ts remote_tmp is_fresh
   ts="$(date +%Y%m%d-%H%M%S)"
   remote_tmp="${REMOTE_DIR}/tmp"
-  # 二进制与 config.yaml 先传 tmp，成功后原子切换（服务不中断）
+  # 更新部署（远程已有二进制）只更新程序，不动远程 config.yaml 与数据；
+  # 全新部署（目录为空）才上传 config.yaml
+  is_fresh="$(SSH_CMD "[ -f ${REMOTE_DIR}/${REMOTE_BIN} ] && echo no || echo yes" || echo yes)"
+  if [ "${is_fresh}" = "yes" ]; then
+    echo "    全新部署：上传二进制 + config.yaml"
+    SCP_CMD "${DEPLOY_DIR}/config.yaml" "${SSH_HOST}:${remote_tmp}/config.yaml.new"
+  else
+    echo "    更新部署：仅更新二进制（保留远程 config.yaml 与 data/logs）"
+  fi
+  # 二进制先传 tmp，成功后原子切换（服务不中断）
   SCP_CMD "${DIST_DIR}/${BIN_NAME}-linux-amd64" "${SSH_HOST}:${remote_tmp}/${REMOTE_BIN}.new"
-  SCP_CMD "${DEPLOY_DIR}/config.yaml" "${SSH_HOST}:${remote_tmp}/config.yaml.new"
-  SSH_CMD "chmod +x ${remote_tmp}/${REMOTE_BIN}.new
-           if [ -f ${REMOTE_DIR}/${REMOTE_BIN} ]; then mv ${REMOTE_DIR}/${REMOTE_BIN} ${remote_tmp}/${REMOTE_BIN}.bak-${ts}; fi
-           if [ -f ${REMOTE_DIR}/config.yaml ]; then mv ${REMOTE_DIR}/config.yaml ${remote_tmp}/config.yaml.bak-${ts}; fi
-           mv ${remote_tmp}/${REMOTE_BIN}.new ${REMOTE_DIR}/${REMOTE_BIN}
-           mv ${remote_tmp}/config.yaml.new ${REMOTE_DIR}/config.yaml
-           cd ${remote_tmp} && ls -t ${REMOTE_BIN}.bak-* 2>/dev/null | tail -n +4 | xargs -r rm -f"
+  if [ "${is_fresh}" = "yes" ]; then
+    SSH_CMD "chmod +x ${remote_tmp}/${REMOTE_BIN}.new
+             if [ -f ${REMOTE_DIR}/${REMOTE_BIN} ]; then mv ${REMOTE_DIR}/${REMOTE_BIN} ${remote_tmp}/${REMOTE_BIN}.bak-${ts}; fi
+             if [ -f ${REMOTE_DIR}/config.yaml ]; then mv ${REMOTE_DIR}/config.yaml ${remote_tmp}/config.yaml.bak-${ts}; fi
+             mv ${remote_tmp}/${REMOTE_BIN}.new ${REMOTE_DIR}/${REMOTE_BIN}
+             mv ${remote_tmp}/config.yaml.new ${REMOTE_DIR}/config.yaml
+             cd ${remote_tmp} && ls -t ${REMOTE_BIN}.bak-* 2>/dev/null | tail -n +4 | xargs -r rm -f"
+  else
+    SSH_CMD "chmod +x ${remote_tmp}/${REMOTE_BIN}.new
+             mv ${REMOTE_DIR}/${REMOTE_BIN} ${remote_tmp}/${REMOTE_BIN}.bak-${ts}
+             mv ${remote_tmp}/${REMOTE_BIN}.new ${REMOTE_DIR}/${REMOTE_BIN}
+             cd ${remote_tmp} && ls -t ${REMOTE_BIN}.bak-* 2>/dev/null | tail -n +4 | xargs -r rm -f"
+  fi
   echo "    新二进制已就位（旧版备份 ${remote_tmp}/${REMOTE_BIN}.bak-${ts}，保留最近 3 份）"
 
   # 3. 更新服务：优雅停旧 → 启新（复用远程管理脚本；首次部署也要先同步脚本）
