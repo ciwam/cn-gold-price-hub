@@ -14,7 +14,10 @@ const RANGES = [
 
 // Sparkline 纯 SVG 走势图（不加图表库）：折线 + 端点价 + 涨跌着色。
 // 鼠标悬停/触摸时显示十字线与当日收盘价（pointer events，桌面与移动端一致）。
-export function Sparkline({ symbol, name }: { symbol: string; name: string }) {
+// symbols 多于一个时显示品种切换（第一个为默认 = 今日金价当前品种）。
+export function Sparkline({ symbols }: { symbols: { symbol: string; name: string }[] }) {
+  const [symbolIdx, setSymbolIdx] = useState(0);
+  const symbol = symbols[symbolIdx] ?? symbols[0];
   const [days, setDays] = useState<number>(30);
   const [points, setPoints] = useState<HistoryPoint[] | null>(null);
   const [err, setErr] = useState(false);
@@ -26,7 +29,7 @@ export function Sparkline({ symbol, name }: { symbol: string; name: string }) {
     setPoints(null);
     setErr(false);
     setHoverIdx(null);
-    fetch(`/api/prices/history?symbol=${encodeURIComponent(symbol)}&days=${days}`)
+    fetch(`/api/prices/history?symbol=${encodeURIComponent(symbol.symbol)}&days=${days}`)
       .then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
       .then((d) => {
         if (!cancelled) setPoints(d.points ?? []);
@@ -37,7 +40,7 @@ export function Sparkline({ symbol, name }: { symbol: string; name: string }) {
     return () => {
       cancelled = true;
     };
-  }, [symbol, days]);
+  }, [symbol.symbol, days]);
 
   const w = 700;
   const h = 180;
@@ -84,7 +87,21 @@ export function Sparkline({ symbol, name }: { symbol: string; name: string }) {
   return (
     <div className="spark">
       <div className="spark-header">
-        <span className="spark-name">{name}</span>
+        {symbols.length > 1 ? (
+          <div className="spark-ranges spark-symbols">
+            {symbols.map((s, i) => (
+              <button
+                key={s.symbol}
+                className={symbolIdx === i ? "active" : ""}
+                onClick={() => setSymbolIdx(i)}
+              >
+                {s.name}
+              </button>
+            ))}
+          </div>
+        ) : (
+          <span className="spark-name">{symbol.name}</span>
+        )}
         <div className="spark-ranges">
           {RANGES.map((r) => (
             <button

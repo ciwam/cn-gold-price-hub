@@ -180,7 +180,7 @@ func (s *Scheduler) sourcePeriod(name string) time.Duration {
 
 func (s *Scheduler) isRealtime(name string) bool {
 	switch name {
-	case "sina", "sge", "icbc", "jd", "brand":
+	case "sina", "sge", "icbc", "jd", "brand", "jijinhao", "huangjinjiage":
 		return true
 	}
 	return false

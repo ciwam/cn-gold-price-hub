@@ -90,12 +90,19 @@ export default function App() {
         </div>
       </header>
 
-      {/* 走势图（M3）：SGE Au99.99 日 K（7天/30天/1年） */}
+      {/* 走势图（M3）：默认展示「今日金价」当前品种，可切换到上金所 Au99.99 日 K（7天/30天/1年） */}
       <section className="section">
         <h2>金价走势</h2>
-        <p className="section-note">上海黄金交易所 Au99.99 每日收盘价（官方日 K）</p>
+        <p className="section-note">
+          {headlineIsAnchor ? "上海黄金交易所 Au99.99 每日收盘价（官方日 K）" : "默认品种为「今日金价」当前展示的价格，可切换到上海黄金交易所 Au99.99"}
+        </p>
         <div className="card">
-          <Sparkline symbol="SGE.AU9999" name="黄金 9999（Au99.99）" />
+          <Sparkline
+            symbols={[
+              ...(headline && !headlineIsAnchor ? [{ symbol: headline.symbol, name: symbolName(headline.symbol) }] : []),
+              { symbol: "SGE.AU9999", name: "上海金 Au99.99" },
+            ]}
+          />
         </div>
       </section>
 
