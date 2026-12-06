@@ -153,13 +153,29 @@ func (s *Scheduler) fetchAndStore(ctx context.Context, name string, symbols []st
 			log.Printf("[scheduler] %s history 追加失败: %v", name, err)
 		}
 	}
-	s.cache.Set(pointMap(valid))
+	s.cache.Set(pointMap(valid), s.sourcePeriod(name))
 	if err := s.st.MarkSuccess(name); err != nil {
 		log.Printf("[scheduler] %s health 落库失败: %v", name, err)
 	}
 	s.mu.Lock()
 	s.lastFetchOK[name] = time.Now()
 	s.mu.Unlock()
+}
+
+// sourcePeriod 源的抓取周期（缓存 stale = 3×周期 按源计算）。
+func (s *Scheduler) sourcePeriod(name string) time.Duration {
+	switch name {
+	case "sina", "sge":
+		return s.cfg.Poll.SGE
+	case "intl":
+		return s.cfg.Poll.Intl
+	case "icbc", "jd":
+		return s.cfg.Poll.ICBC
+	case "brand":
+		return s.cfg.Poll.Brand
+	default:
+		return s.cfg.Poll.Intl
+	}
 }
 
 func (s *Scheduler) isRealtime(name string) bool {

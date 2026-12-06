@@ -100,7 +100,7 @@ func handlePrices(deps Dependencies) http.HandlerFunc {
 				Source:    row.Source,
 				QuoteTime: row.QuoteTime,
 			}
-			// stale 判定：缓存写入时刻超 TTL，或 DB updated_at 超过 3×周期
+			// stale 判定：缓存条目按 3×该源周期；无条目时用兜底 TTL（最大周期）
 			if e, ok := deps.Cache.Get(row.Symbol); ok {
 				item.Stale = deps.Cache.IsStale(e)
 			} else if t, err := time.Parse(time.RFC3339, row.UpdatedAt); err == nil {

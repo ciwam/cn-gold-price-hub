@@ -131,8 +131,14 @@ func run(args []string) error {
 	log.Printf("SQLite 就绪: %s", filepath.Join(cfg.DataDir, "gold.db"))
 
 	jsonl := store.NewJSONLLogger(cfg.LogDir)
-	cacheTTL := 3 * cfg.Poll.SGE // stale = 3×抓取周期（15s）
-	c := cache.New(cacheTTL)
+	// 缓存兜底 TTL = 3×最大抓取周期（stale 按源周期算，此值仅用于无缓存条目的回退判定）
+	maxPeriod := cfg.Poll.SGE
+	for _, p := range []time.Duration{cfg.Poll.Intl, cfg.Poll.ICBC, cfg.Poll.Brand} {
+		if p > maxPeriod {
+			maxPeriod = p
+		}
+	}
+	c := cache.New(3 * maxPeriod)
 	registry := buildRegistry(cfg)
 	sched := scheduler.New(cfg, cal, c, st, jsonl, registry)
 

@@ -34,7 +34,7 @@ func seedPoint(t *testing.T, deps Dependencies, symbol string, price float64) {
 	if err := deps.DB.UpsertPrices([]fetcher.PricePoint{pp}); err != nil {
 		t.Fatal(err)
 	}
-	deps.Cache.Set(map[string]fetcher.PricePoint{symbol: pp})
+	deps.Cache.Set(map[string]fetcher.PricePoint{symbol: pp}, 5*time.Second)
 }
 
 func TestPricesEndpoint(t *testing.T) {

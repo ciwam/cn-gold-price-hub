@@ -32,11 +32,18 @@ export default function App() {
   }, [prices?.updated_at]);
 
   // 头部主锚：优先 SGE.AU9999；非交易时段（如周末）无该值时降级到
-  // 工行积存金或任意一条，避免误显示「加载中」（方案 §2.0 主锚 + 降级）
+  // 工行积存金，再退到其它合理的国内克价品种（方案 §2.0 主锚 + 降级）。
+  // 兜底白名单：换购抵扣/回收/国际盘(USD)等口径不能当「今日金价」展示。
+  const HEADLINE_FALLBACK_TYPES = new Set([
+    "exchange_base",
+    "bank_accumulation",
+    "bank_paper_gold",
+    "shau_benchmark",
+  ]);
   const headline =
     items.find((i) => i.symbol === "SGE.AU9999") ??
     items.find((i) => i.symbol === "BANK.ICBC.ACC") ??
-    items[0];
+    items.find((i) => HEADLINE_FALLBACK_TYPES.has(i.price_type) && i.currency === "CNY" && !i.stale);
   const headlineIsAnchor = headline?.symbol === "SGE.AU9999";
   const intl = items.filter((i) => i.price_type === "intl" || i.symbol === "SHFE.AU0");
   const sgeRest = items.filter((i) => i.price_type === "exchange_base" && i.symbol !== "SGE.AU9999");
