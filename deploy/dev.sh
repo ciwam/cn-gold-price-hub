@@ -148,7 +148,8 @@ SSH_HOST="qing@8.141.92.18"
 SSH_PORT="23022"
 REMOTE_DIR="/opt/cn-gold-price-hub"
 REMOTE_BIN="${BIN_NAME}"
-REMOTE_PORT="23039"
+# 服务监听 28090；对外经 nginx 反代 23039 → 127.0.0.1:28090（挂 X-Forwarded-For）
+REMOTE_PORT="28090"
 LOCAL_TARBALL="${DIST_DIR}/${BIN_NAME}-linux-amd64.tar.gz"
 HEALTH_PATH="/api/health"
 
