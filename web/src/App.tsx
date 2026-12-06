@@ -93,8 +93,8 @@ export default function App() {
         </div>
       </header>
 
-      <PriceSection title="国际行情" items={intl} note="美元/盎司，上游行情约 15 分钟延迟" />
-      <PriceSection title="上金所行情" items={[...sgeRest, ...shau]} />
+      <PriceSection title="国际行情" items={intl} note="美元/盎司，上游行情约 15 分钟延迟" placeholder />
+      <PriceSection title="上金所行情" items={[...sgeRest, ...shau]} placeholder />
 
       {/* 走势图（M3）：SGE Au99.99 日 K（7天/30天/1年） */}
       <section className="section">
@@ -109,15 +109,17 @@ export default function App() {
         title="银行投资金条"
         items={bankBars}
         note="银行每日上午更新挂牌价；不区分克重规格，以银行网点实际挂价为准"
+        placeholder
       />
-      <PriceSection title="银行积存金 / 纸黄金" items={bankOthers} note="积存金赎回与纸黄金买卖为不同业务，买入价即客户卖出所得" />
+      <PriceSection title="银行积存金 / 纸黄金" items={bankOthers} note="积存金赎回与纸黄金买卖为不同业务，买入价即客户卖出所得" placeholder />
 
       <PriceSection
         title="品牌零售挂牌"
         items={brandRetail}
         note="品牌挂牌价为总部指导价，门店实际成交通常低 10-30 元/克（克减活动），以门店为准"
+        placeholder
       />
-      <PriceSection title="品牌投资金条" items={brandBars} />
+      <PriceSection title="品牌投资金条" items={brandBars} placeholder />
       {/* 回收 / 换购：品牌精确价 + 银行/品牌回购估算区间（银行无公开接口，SGE−价差估算） */}
       <PriceSection title="品牌回收 / 换购" items={brandRecycle} note="现金回收与换购抵扣为不同口径" />
       <PriceSection title="市场回收参考" items={marketRecycle} note="来源为市场综合报价，仅供参考" />

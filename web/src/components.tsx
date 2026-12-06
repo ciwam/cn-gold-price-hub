@@ -74,8 +74,10 @@ export function fmtTime(iso: string): string {
 }
 
 // PriceSection 一组价格（按 price_type 分组渲染）。
-export function PriceSection({ title, items, note }: { title: string; items: PriceItem[]; note?: string }) {
-  if (items.length === 0) return null;
+// placeholder=true 时空组显示「等待数据」占位卡（位置固定，避免数据到位后布局跳动）；
+// 否则空组不渲染（可选分组用）。
+export function PriceSection({ title, items, note, placeholder }: { title: string; items: PriceItem[]; note?: string; placeholder?: boolean }) {
+  if (items.length === 0 && !placeholder) return null;
   return (
     <section className="section">
       <h2>{title}</h2>
@@ -90,6 +92,12 @@ export function PriceSection({ title, items, note }: { title: string; items: Pri
             <PriceCell item={it} />
           </div>
         ))}
+        {items.length === 0 && (
+          <div className="card">
+            <div className="price-value muted" style={{ fontSize: 15, fontWeight: 400 }}>等待数据…</div>
+            <div className="price-meta"><span className="muted">服务启动后各数据源将陆续就绪</span></div>
+          </div>
+        )}
       </div>
     </section>
   );
