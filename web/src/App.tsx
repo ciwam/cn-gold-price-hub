@@ -93,9 +93,6 @@ export default function App() {
         </div>
       </header>
 
-      <PriceSection title="国际行情" items={intl} note="美元/盎司，上游行情约 15 分钟延迟" placeholder />
-      <PriceSection title="上金所行情" items={[...sgeRest, ...shau]} placeholder />
-
       {/* 走势图（M3）：SGE Au99.99 日 K（7天/30天/1年） */}
       <section className="section">
         <h2>金价走势</h2>
@@ -104,6 +101,9 @@ export default function App() {
           <Sparkline symbol="SGE.AU9999" name="黄金 9999（Au99.99）" />
         </div>
       </section>
+
+      <PriceSection title="国际行情" items={intl} note="美元/盎司，上游行情约 15 分钟延迟" placeholder />
+      <PriceSection title="上金所行情" items={[...sgeRest, ...shau]} placeholder />
 
       <PriceSection
         title="银行投资金条"
