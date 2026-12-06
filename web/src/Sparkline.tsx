@@ -81,7 +81,6 @@ export function Sparkline({ symbol, name }: { symbol: string; name: string }) {
   const hover = hoverIdx != null ? points[hoverIdx] : null;
   // 气泡贴近左右边缘时内收，避免裁切
   const tipX = hover ? Math.min(Math.max(x(hoverIdx!), 40), w - pad.r - 40) : 0;
-
   return (
     <div className="spark">
       <div className="spark-header">
@@ -98,50 +97,68 @@ export function Sparkline({ symbol, name }: { symbol: string; name: string }) {
           ))}
         </div>
       </div>
-      <svg
-        ref={svgRef}
-        viewBox={`0 0 ${w} ${h}`}
-        className="spark-svg"
-        preserveAspectRatio="none"
-        onPointerMove={onPointerMove}
-        onPointerDown={onPointerMove}
-        onPointerLeave={() => setHoverIdx(null)}
-        onPointerUp={() => setHoverIdx(null)}
-        onTouchStart={(e) => e.preventDefault()}
-        style={{ touchAction: "none" }}
-      >
-        <path d={line} fill="none" stroke={color} strokeWidth="1.8" />
-        <circle cx={x(points.length - 1)} cy={y(last.price)} r="3" fill={color} />
-        <text x={w - pad.r + 6} y={y(last.price) + 4} className="spark-label" fill={color}>
-          {last.price.toFixed(2)}
-        </text>
-        <text x={w - pad.r + 6} y={y(min) + 4} className="spark-label muted">
-          最低价 {min.toFixed(2)}
-        </text>
-        <text x={w - pad.r + 6} y={y(max) + 4} className="spark-label muted">
-          最高价 {max.toFixed(2)}
-        </text>
+      <div className="spark-plot">
+        <svg
+          ref={svgRef}
+          viewBox={`0 0 ${w} ${h}`}
+          className="spark-svg"
+          preserveAspectRatio="none"
+          onPointerMove={onPointerMove}
+          onPointerDown={onPointerMove}
+          onPointerLeave={() => setHoverIdx(null)}
+          onPointerUp={() => setHoverIdx(null)}
+          onTouchStart={(e) => e.preventDefault()}
+          style={{ touchAction: "none" }}
+        >
+          <path d={line} fill="none" stroke={color} strokeWidth="1.8" />
+          <circle cx={x(points.length - 1)} cy={y(last.price)} r="3" fill={color} />
 
-        {hover && (
-          <g className="spark-cursor">
-            <line
-              x1={x(hoverIdx!)} y1={pad.t}
-              x2={x(hoverIdx!)} y2={h - pad.b}
-              stroke="var(--muted)" strokeWidth="1" strokeDasharray="3 3"
-            />
-            <circle cx={x(hoverIdx!)} cy={y(hover.price)} r="4" fill={color} stroke="var(--card)" strokeWidth="1.5" />
-            <g transform={`translate(${tipX}, ${pad.t})`}>
-              <rect x={-44} y={0} width={88} height={40} rx={6} className="spark-tip-bg" />
-              <text x={0} y={17} textAnchor="middle" className="spark-tip-price">
-                {hover.price.toFixed(2)}
-              </text>
-              <text x={0} y={32} textAnchor="middle" className="spark-tip-date">
-                {hover.trade_date.slice(5).replace("-", "/")}
-              </text>
+          {hover && (
+            <g className="spark-cursor">
+              <line
+                x1={x(hoverIdx!)} y1={pad.t}
+                x2={x(hoverIdx!)} y2={h - pad.b}
+                stroke="var(--muted)" strokeWidth="1" strokeDasharray="3 3"
+              />
+              <circle cx={x(hoverIdx!)} cy={y(hover.price)} r="4" fill={color} stroke="var(--card)" strokeWidth="1.5" />
             </g>
-          </g>
-        )}
-      </svg>
+          )}
+        </svg>
+        {/* 文字层：HTML 绝对定位，不被 preserveAspectRatio=none 拉压变形 */}
+        <div className="spark-overlay">
+          <span
+            className="spark-label last"
+            style={{ top: `${(y(last.price) / h) * 100}%`, color }}
+          >
+            {last.price.toFixed(2)}
+          </span>
+          <span
+            className="spark-label muted"
+            style={{ top: `${(y(max) / h) * 100}%` }}
+          >
+            最高价 {max.toFixed(2)}
+          </span>
+          <span
+            className="spark-label muted"
+            style={{ top: `${(y(min) / h) * 100}%` }}
+          >
+            最低价 {min.toFixed(2)}
+          </span>
+          {hover && (
+            <div
+              className="spark-tip"
+              style={{
+                left: `${(tipX / w) * 100}%`,
+                top: 0,
+                transform: `translateX(-50%) ${hoverIdx !== null && hoverIdx > points.length / 2 ? "" : ""}`,
+              }}
+            >
+              <div className="spark-tip-price">{hover.price.toFixed(2)}</div>
+              <div className="spark-tip-date">{hover.trade_date.slice(5).replace("-", "/")}</div>
+            </div>
+          )}
+        </div>
+      </div>
       <div className="spark-footer">
         <span>{points[0].trade_date} ~ {last.trade_date}</span>
         <span className={up ? "up" : "down"}>
