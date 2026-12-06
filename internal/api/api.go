@@ -206,10 +206,12 @@ type limiterParams struct{ r float64; b int }
 func (d Dependencies) limiterParams() limiterParams {
 	r, b := d.LimiterR, d.LimiterB
 	if r <= 0 {
-		r = 1.0 // 默认 1 qps
+		// 2 qps：前端轮询 3 请求/5s（0.6qps）+ 交互请求（走势图切换等）共存，
+		// 1 qps 会把交互请求撞成 429
+		r = 2.0
 	}
 	if b <= 0 {
-		b = 5
+		b = 8
 	}
 	return limiterParams{r: r, b: b}
 }
