@@ -67,7 +67,7 @@ func (s *Scheduler) Start(ctx context.Context) {
 	go s.runTicker(ctx, "icbc-tick", s.cfg.Poll.ICBC, s.tickICBC)
 	go s.runTicker(ctx, "brand-tick", s.cfg.Poll.Brand, s.tickBrand)
 	// 日更档：每分钟检查一次 cron 时刻（10:30 主任务 / 14:00 补抓 / 11:00+15:00 回收文章）
-	go s.runTicker(ctx, "daily-tick", time.Minute, s.tickDaily)
+	go s.runTicker(ctx, "daily-tick", time.Minute, func(c context.Context) { s.tickDaily(c) })
 	// 日 K 增量回填（每日 16:30，tickSGEHistory 内部判断时刻）
 	go s.runTicker(ctx, "sge-history-tick", time.Minute, s.tickSGEHistory)
 	// 启动时近 7 天无日 K（新库/被清理）→ 自动回填 365 天，避免走势图长期空白
@@ -76,6 +76,8 @@ func (s *Scheduler) Start(ctx context.Context) {
 	go s.tickRealtime(ctx)
 	go s.tickICBC(ctx)
 	go s.tickBrand(ctx)
+	// 启动时立即跑一轮日更抓取（银行金条/品牌零售/SHAU 周末也能拿到最近数据）
+	go s.tickDaily(ctx, true)
 }
 
 // bootstrapHistory 启动自检：price_history 近 7 天无 SGE 日 K 则全量回填（幂等，仅启动时跑一次）。
@@ -303,32 +305,40 @@ func backfillSGEHistory(ctx context.Context, st *store.Store, days int, f fetche
 	return st.InsertHistoryDaily(points)
 }
 
-func (s *Scheduler) tickDaily(ctx context.Context) {
+// tickDaily 日更任务：仅到触发时刻执行（cron ticker 用）；force=true 时忽略时刻
+// 立即跑全部任务（服务启动时补一轮，幂等键 slot=startup）。
+func (s *Scheduler) tickDaily(ctx context.Context, force ...bool) {
 	now := time.Now().In(calendar.Cst)
 	today := now.Format("2006-01-02")
 	hm := now.Format("15:04")
+	startup := len(force) > 0 && force[0]
 	for _, task := range s.dailyTasks() {
 		key := task.source
-		due := false
-		for _, tt := range task.times {
-			if hm == tt {
-				due = true
-				break
+		slot := hm
+		if startup {
+			slot = "startup"
+		} else {
+			due := false
+			for _, tt := range task.times {
+				if hm == tt {
+					due = true
+					break
+				}
+			}
+			if !due {
+				continue
 			}
 		}
-		if !due {
-			continue
-		}
 		s.mu.Lock()
-		done := s.lastRunDaily[key+"_slot_"+hm] == today
+		done := s.lastRunDaily[key+"_slot_"+slot] == today
 		s.mu.Unlock()
 		if done {
 			continue // 幂等键：当日该时段已跑过
 		}
-		log.Printf("[scheduler] 日更任务 %s @%s 启动", key, hm)
+		log.Printf("[scheduler] 日更任务 %s @%s 启动", key, slot)
 		s.fetchAndStore(ctx, task.source, task.symbols)
 		s.mu.Lock()
-		s.lastRunDaily[key+"_slot_"+hm] = today
+		s.lastRunDaily[key+"_slot_"+slot] = today
 		s.mu.Unlock()
 	}
 }
