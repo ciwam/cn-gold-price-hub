@@ -25,7 +25,7 @@ export function Sparkline({ symbol, name }: { symbol: string; name: string }) {
     fetch(`/api/prices/history?symbol=${encodeURIComponent(symbol)}&days=${days}`)
       .then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
       .then((d) => {
-        if (!cancelled) setPoints(d.points);
+        if (!cancelled) setPoints(d.points ?? []);
       })
       .catch(() => {
         if (!cancelled) setErr(true);

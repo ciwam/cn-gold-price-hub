@@ -70,10 +70,31 @@ func (s *Scheduler) Start(ctx context.Context) {
 	go s.runTicker(ctx, "daily-tick", time.Minute, s.tickDaily)
 	// 日 K 增量回填（每日 16:30，tickSGEHistory 内部判断时刻）
 	go s.runTicker(ctx, "sge-history-tick", time.Minute, s.tickSGEHistory)
+	// 启动时近 7 天无日 K（新库/被清理）→ 自动回填 365 天，避免走势图长期空白
+	go s.bootstrapHistory(ctx)
 	// 启动时立即跑一轮实时抓取（不等第一个 tick）
 	go s.tickRealtime(ctx)
 	go s.tickICBC(ctx)
 	go s.tickBrand(ctx)
+}
+
+// bootstrapHistory 启动自检：price_history 近 7 天无 SGE 日 K 则全量回填（幂等，仅启动时跑一次）。
+func (s *Scheduler) bootstrapHistory(ctx context.Context) {
+	latest, err := s.st.LatestHistoryDate("sge", "SGE.AU9999")
+	if err != nil {
+		log.Printf("[scheduler] 启动回填检查失败: %v", err)
+		return
+	}
+	cutoff := time.Now().In(calendar.Cst).AddDate(0, 0, -7).Format("2006-01-02")
+	if latest != "" && latest >= cutoff {
+		return // 数据够新
+	}
+	log.Printf("[scheduler] SGE 日 K 近 7 天缺失（最新 %s），启动回填 365 天…", latest)
+	if err := backfillSGEHistory(ctx, s.st, 365, s.registry["sge"]); err != nil {
+		log.Printf("[scheduler] 启动回填失败: %v", err)
+		return
+	}
+	log.Printf("[scheduler] 启动回填完成")
 }
 
 func (s *Scheduler) runTicker(ctx context.Context, name string, every time.Duration, fn func(context.Context)) {

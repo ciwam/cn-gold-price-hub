@@ -157,6 +157,9 @@ func handleHistory(deps Dependencies) http.HandlerFunc {
 			writeError(w, http.StatusInternalServerError, "internal", err.Error())
 			return
 		}
+		if points == nil {
+			points = []store.HistoryPoint{}
+		}
 		writeJSON(w, http.StatusOK, HistoryResponse{Symbol: symbol, Points: points})
 	}
 }

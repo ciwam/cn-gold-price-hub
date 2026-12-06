@@ -119,6 +119,17 @@ type HistoryInsert struct {
 	Price     float64
 }
 
+// LatestHistoryDate 指定来源/品种的最新 trade_date（无数据返回空串）。
+func (s *Store) LatestHistoryDate(source, symbol string) (string, error) {
+	var d sql.NullString
+	err := s.db.QueryRow(`SELECT MAX(trade_date) FROM price_history WHERE source = ? AND symbol = ?`,
+		source, symbol).Scan(&d)
+	if err != nil {
+		return "", err
+	}
+	return d.String, nil
+}
+
 // InsertHistoryDaily 批量插入日 K（幂等：同主键忽略）。
 func (s *Store) InsertHistoryDaily(points []HistoryInsert) error {
 	tx, err := s.db.Begin()
