@@ -259,6 +259,9 @@ do_start() {
     return 0
   fi
   cd "\${DIR}"
+  # server.log 仅承接 nohup stdout/stderr，与 logs/app-*.log（按天滚动+归档）内容重复；
+  # 每次启动截断防止无限增长（历史输出在 app-*.log 中均有留存）
+  : > logs/server.log
   nohup ./"\${BIN}" -config config.yaml -addr ":\${PORT}" -data-dir data -log-dir logs >>logs/server.log 2>&1 < /dev/null &
   echo ">>> 已启动 (pid \$!)"
 }
