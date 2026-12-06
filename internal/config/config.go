@@ -15,10 +15,10 @@ type Server struct {
 }
 
 type Poll struct {
-	SGE    time.Duration `yaml:"sge"`
-	Intl   time.Duration `yaml:"intl"`
-	ICBC   time.Duration `yaml:"icbc"`
-	Brand  time.Duration `yaml:"brand"`
+	SGE   time.Duration `yaml:"sge"`
+	Intl  time.Duration `yaml:"intl"`
+	ICBC  time.Duration `yaml:"icbc"`
+	Brand time.Duration `yaml:"brand"`
 }
 
 type Alerts struct {
@@ -43,7 +43,7 @@ type Config struct {
 
 func defaults() Config {
 	return Config{
-		Server: Server{Addr: ":8080"},
+		Server:  Server{Addr: ":8080"},
 		DataDir: "./data",
 		LogDir:  "./logs",
 		Poll: Poll{

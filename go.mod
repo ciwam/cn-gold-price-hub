@@ -3,6 +3,8 @@ module github.com/ciwang/gold-price-hub
 go 1.27.4
 
 require (
+	golang.org/x/text v0.44.0
+	golang.org/x/time v0.16.0
 	gopkg.in/yaml.v3 v3.0.1
 	modernc.org/sqlite v1.64.0
 )

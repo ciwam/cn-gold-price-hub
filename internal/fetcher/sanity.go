@@ -1,0 +1,77 @@
+package fetcher
+
+import (
+	"fmt"
+	"math"
+	"time"
+)
+
+// SanityParams 校验参数（方案 §四 运维参数表钉死值）。
+type SanityParams struct {
+	MinPrice     float64 // 价格下限，元/克
+	MaxPrice     float64 // 价格上限，元/克
+	DeviationPct float64 // 与上一有效值偏离阈值（0-1，如 0.03 = 3%）
+	OpenGrace    bool    // 开盘首笔豁免（报价时间距上一值超 16h 视为首笔）
+}
+
+// DefaultSanity 常规源参数：区间 (100, 5000)，偏离 3%。
+func DefaultSanity() SanityParams {
+	return SanityParams{MinPrice: 100, MaxPrice: 5000, DeviationPct: 0.03, OpenGrace: true}
+}
+
+// DailySanity 日更源放宽参数：偏离 5%。
+func DailySanity() SanityParams {
+	p := DefaultSanity()
+	p.DeviationPct = 0.05
+	return p
+}
+
+// Validator 逐 symbol 记忆上一有效值，执行 sanity 校验。
+// 非并发安全：每个 fetcher 的写路径串行使用同一个 Validator。
+type Validator struct {
+	params   SanityParams
+	last     map[string]float64
+	lastTime map[string]time.Time
+}
+
+func NewValidator(params SanityParams) *Validator {
+	return &Validator{params: params, last: make(map[string]float64), lastTime: make(map[string]time.Time)}
+}
+
+// Validate 校验一条数据；通过则记录为该 symbol 的最新有效值。
+func (v *Validator) Validate(pp PricePoint) error {
+	if math.IsNaN(pp.Price) || math.IsInf(pp.Price, 0) {
+		return &ValidateErr{Symbol: pp.Symbol, Reason: fmt.Sprintf("价格非法: %v", pp.Price)}
+	}
+	if pp.Price <= v.params.MinPrice || pp.Price >= v.params.MaxPrice {
+		return &ValidateErr{Symbol: pp.Symbol, Reason: fmt.Sprintf("价格 %.2f 超出合理区间 (%.0f, %.0f)", pp.Price, v.params.MinPrice, v.params.MaxPrice)}
+	}
+	if pp.QuoteTime.IsZero() {
+		return &ValidateErr{Symbol: pp.Symbol, Reason: "缺少报价时间"}
+	}
+	if pp.QuoteTime.After(time.Now().Add(24 * time.Hour)) {
+		return &ValidateErr{Symbol: pp.Symbol, Reason: fmt.Sprintf("报价时间在未来: %s", pp.QuoteTime)}
+	}
+
+	prev, ok := v.last[pp.Symbol]
+	if ok {
+		// 开盘首笔豁免：与上一有效值的报价时间差超过 16 小时视为隔日首笔
+		if v.params.OpenGrace && pp.QuoteTime.Sub(v.lastTime[pp.Symbol]) > 16*time.Hour {
+			v.record(pp)
+			return nil
+		}
+		if prev > 0 {
+			dev := math.Abs(pp.Price-prev) / prev
+			if dev > v.params.DeviationPct {
+				return &ValidateErr{Symbol: pp.Symbol, Reason: fmt.Sprintf("偏离上一有效值 %.2f 达 %.1f%%，超阈值 %.1f%%", prev, dev*100, v.params.DeviationPct*100)}
+			}
+		}
+	}
+	v.record(pp)
+	return nil
+}
+
+func (v *Validator) record(pp PricePoint) {
+	v.last[pp.Symbol] = pp.Price
+	v.lastTime[pp.Symbol] = pp.QuoteTime
+}
