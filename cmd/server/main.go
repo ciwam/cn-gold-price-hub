@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"log"
 	"net/http"
@@ -13,7 +14,11 @@ import (
 	"time"
 
 	"github.com/ciwang/gold-price-hub/internal/api"
+	"github.com/ciwang/gold-price-hub/internal/cache"
+	"github.com/ciwang/gold-price-hub/internal/calendar"
 	"github.com/ciwang/gold-price-hub/internal/config"
+	"github.com/ciwang/gold-price-hub/internal/fetcher"
+	"github.com/ciwang/gold-price-hub/internal/scheduler"
 	"github.com/ciwang/gold-price-hub/internal/store"
 )
 
@@ -23,7 +28,45 @@ func main() {
 	}
 }
 
+func buildRegistry() map[string]fetcher.Fetcher {
+	// sina 双 Referer 场景：sge tick 与 intl tick 共用一个 fetcher，Referer 取 sina 系
+	sinaClient := fetcher.NewHTTPClient(fetcher.DecorateOptions{
+		Timeout: 3 * time.Second, HostLimit: 1.0 / 5.0, HostBurst: 1,
+		Headers: map[string]string{"Referer": "https://finance.sina.com.cn"},
+	})
+	sgeClient := fetcher.NewHTTPClient(fetcher.DecorateOptions{
+		Timeout: 5 * time.Second, HostLimit: 1.0 / 10.0, HostBurst: 1,
+		Headers: map[string]string{"Referer": "https://www.sge.com.cn/"},
+	})
+	jijinhaoClient := fetcher.NewHTTPClient(fetcher.DecorateOptions{
+		Timeout: 5 * time.Second, HostLimit: 1.0 / 10.0, HostBurst: 1,
+		Headers: map[string]string{"Referer": "https://www.cngold.org/"},
+	})
+	brandClient := fetcher.NewHTTPClient(fetcher.DecorateOptions{
+		Timeout: 5 * time.Second, HostLimit: 1.0 / 30.0, HostBurst: 1,
+	})
+
+	defaultClient := fetcher.NewHTTPClient(fetcher.DecorateOptions{
+		Timeout: 5 * time.Second, HostLimit: 1.0 / 10.0, HostBurst: 1,
+	})
+	return map[string]fetcher.Fetcher{
+		"sina":          fetcher.NewSinaFetcher(sinaClient),
+		"icbc":          fetcher.NewICBCFetcher(defaultClient),
+		"jijinhao":      fetcher.NewJijinhaoFetcher(jijinhaoClient),
+		"brand":         fetcher.NewBrandFetcher(brandClient),
+		"huangjinjiage": fetcher.NewHJJJFetcher(defaultClient),
+		"sge":           fetcher.NewSGEFetcher(sgeClient),
+		"jd":            fetcher.NewJDFetcher(defaultClient),
+	}
+}
+
 func run(args []string) error {
+	fs := flag.NewFlagSet("gold-price-hub", flag.ContinueOnError)
+	holidaysPath := fs.String("holidays", "holidays.json", "交易日历（节假日）JSON 路径")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	// config.Load 自己解析剩余 flag；这里只摘出 holidays
 	cfg, err := config.Load(args)
 	if err != nil {
 		return err
@@ -33,6 +76,12 @@ func run(args []string) error {
 	}
 	log.Printf("配置加载完成: addr=%s data=%s logs=%s", cfg.Server.Addr, cfg.DataDir, cfg.LogDir)
 
+	cal, err := calendar.Load(*holidaysPath)
+	if err != nil {
+		return err
+	}
+	log.Printf("交易日历就绪（周末规则 + %s）", *holidaysPath)
+
 	st, err := store.Open(cfg.DataDir)
 	if err != nil {
 		return err
@@ -40,14 +89,23 @@ func run(args []string) error {
 	defer st.Close()
 	log.Printf("SQLite 就绪: %s", filepath.Join(cfg.DataDir, "gold.db"))
 
+	jsonl := store.NewJSONLLogger(cfg.LogDir)
+	cacheTTL := 3 * cfg.Poll.SGE // stale = 3×抓取周期（15s）
+	c := cache.New(cacheTTL)
+	registry := buildRegistry()
+	sched := scheduler.New(cfg, cal, c, st, jsonl, registry)
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	sched.Start(ctx)
+	log.Printf("调度器已启动: SGE=%v 国际盘=%v 工行=%v 品牌=%v",
+		cfg.Poll.SGE, cfg.Poll.Intl, cfg.Poll.ICBC, cfg.Poll.Brand)
+
 	srv := &http.Server{
 		Addr:              cfg.Server.Addr,
 		Handler:           api.Handler(api.Dependencies{DBHealthy: st.Healthy, StartTime: time.Now()}),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
 
 	errCh := make(chan error, 1)
 	go func() {

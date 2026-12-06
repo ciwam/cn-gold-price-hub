@@ -1,0 +1,290 @@
+package scheduler
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"bytes"
+
+	"github.com/ciwang/gold-price-hub/internal/cache"
+	"github.com/ciwang/gold-price-hub/internal/calendar"
+	"github.com/ciwang/gold-price-hub/internal/config"
+	"github.com/ciwang/gold-price-hub/internal/fetcher"
+	"github.com/ciwang/gold-price-hub/internal/store"
+)
+
+// Scheduler 抓取编排：实时档 ticker + 日更档 cron + 告警。
+type Scheduler struct {
+	cfg      *config.Config
+	cal      *calendar.Calendar
+	cache    *cache.Cache
+	st       *store.Store
+	jsonl    *store.JSONLLogger
+	alerter  *Alerter
+	registry map[string]fetcher.Fetcher
+
+	// sanity 校验器：逐源独立（偏离阈值按源分档）
+	validators map[string]*fetcher.Validator
+	// health 跟踪（内存态，落库由 store 负责）
+	mu           sync.Mutex
+	lastFetchOK  map[string]time.Time
+	staleDetect  map[string]*calendar.StaleDetector
+	lastRunDaily map[string]string // 日更任务幂等键: task → "2026-12-07"
+}
+
+func New(cfg *config.Config, cal *calendar.Calendar, c *cache.Cache, st *store.Store, jsonl *store.JSONLLogger, registry map[string]fetcher.Fetcher) *Scheduler {
+	alerts := NewAlerter(cfg.Alerts.DingtalkWebhook, cfg.Alerts.MinInterval)
+	validators := make(map[string]*fetcher.Validator, len(registry))
+	dailySources := map[string]bool{"jijinhao": true, "huangjinjiage": true}
+	for name := range registry {
+		if dailySources[name] {
+			validators[name] = fetcher.NewValidator(fetcher.DailySanity())
+		} else {
+			validators[name] = fetcher.NewValidator(fetcher.DefaultSanity())
+		}
+	}
+	return &Scheduler{
+		cfg: cfg, cal: cal, cache: c, st: st, jsonl: jsonl, alerter: alerts,
+		registry:     registry,
+		validators:   validators,
+		lastFetchOK:  make(map[string]time.Time),
+		staleDetect:  make(map[string]*calendar.StaleDetector),
+		lastRunDaily: make(map[string]string),
+	}
+}
+
+// Start 启动全部调度（阻塞前返回；内部 goroutine 随 ctx 结束）。
+func (s *Scheduler) Start(ctx context.Context) {
+	// 实时档 ticker
+	go s.runTicker(ctx, "sge-tick", s.cfg.Poll.SGE, s.tickRealtime)
+	go s.runTicker(ctx, "intl-tick", s.cfg.Poll.Intl, s.tickIntl)
+	go s.runTicker(ctx, "icbc-tick", s.cfg.Poll.ICBC, s.tickICBC)
+	go s.runTicker(ctx, "brand-tick", s.cfg.Poll.Brand, s.tickBrand)
+	// 日更档：每分钟检查一次 cron 时刻（10:30 主任务 / 14:00 补抓 / 11:00+15:00 回收文章）
+	go s.runTicker(ctx, "daily-tick", time.Minute, s.tickDaily)
+	// 启动时立即跑一轮实时抓取（不等第一个 tick）
+	go s.tickRealtime(ctx)
+	go s.tickICBC(ctx)
+	go s.tickBrand(ctx)
+}
+
+func (s *Scheduler) runTicker(ctx context.Context, name string, every time.Duration, fn func(context.Context)) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			fn(ctx)
+		}
+	}
+}
+
+// fetchAndStore 抓取 → sanity → JSONL → DB → 缓存 → health 的统一管线。
+func (s *Scheduler) fetchAndStore(ctx context.Context, name string, symbols []string) {
+	f, ok := s.registry[name]
+	if !ok {
+		return
+	}
+	points, err := f.Fetch(ctx, symbols)
+	if err != nil {
+		s.markFail(name, err)
+		return
+	}
+	// sanity 校验，拒绝的跳过并告警
+	valid := make([]fetcher.PricePoint, 0, len(points))
+	var rejected []string
+	for _, p := range points {
+		if err := s.validators[name].Validate(p); err != nil {
+			rejected = append(rejected, err.Error())
+			continue
+		}
+		valid = append(valid, p)
+	}
+	if len(rejected) > 0 {
+		s.alerter.Send(ctx, "sanity", fmt.Sprintf("[%s] sanity 拒绝 %d 条: %s", name, len(rejected), strings.Join(rejected, "; ")))
+	}
+	if len(valid) == 0 {
+		s.markFail(name, fmt.Errorf("产出 0 条（共 %d，拒绝 %d）", len(points), len(rejected)))
+		return
+	}
+	// JSONL 先写（失败仅告警不阻断）
+	if err := s.jsonl.Append(valid); err != nil {
+		s.alerter.Send(ctx, "jsonl", fmt.Sprintf("[%s] JSONL 写入失败: %v", name, err))
+	}
+	if err := s.st.UpsertPrices(valid); err != nil {
+		s.alerter.Send(ctx, "db", fmt.Sprintf("[%s] prices 落库失败: %v", name, err))
+		s.markFail(name, err)
+		return
+	}
+	// 实时档品种追加 history 快照
+	if s.isRealtime(name) {
+		if err := s.st.AppendHistory(valid); err != nil {
+			log.Printf("[scheduler] %s history 追加失败: %v", name, err)
+		}
+	}
+	s.cache.Set(pointMap(valid))
+	if err := s.st.MarkSuccess(name); err != nil {
+		log.Printf("[scheduler] %s health 落库失败: %v", name, err)
+	}
+	s.mu.Lock()
+	s.lastFetchOK[name] = time.Now()
+	s.mu.Unlock()
+}
+
+func (s *Scheduler) isRealtime(name string) bool {
+	switch name {
+	case "sina", "sge", "icbc", "jd", "brand":
+		return true
+	}
+	return false
+}
+
+func pointMap(points []fetcher.PricePoint) map[string]fetcher.PricePoint {
+	m := make(map[string]fetcher.PricePoint, len(points))
+	for _, p := range points {
+		m[p.Symbol] = p
+	}
+	return m
+}
+
+func (s *Scheduler) markFail(name string, err error) {
+	_ = s.st.MarkFail(name)
+	log.Printf("[scheduler] %s 抓取失败: %v", name, err)
+	s.mu.Lock()
+	n := 0
+	s.mu.Unlock()
+	// 连续失败 N=3 由 source_health 记录；告警在此处简单触发（去重交给 Alerter）
+	s.alerter.Send(context.Background(), "fetch", fmt.Sprintf("[%s] 抓取失败: %v", name, err))
+	_ = n
+}
+
+// ---- 实时档 tick ----
+
+func (s *Scheduler) tickRealtime(ctx context.Context) {
+	if !s.cal.IsMarketOpen(time.Now()) {
+		return
+	}
+	s.fetchAndStore(ctx, "sina", []string{"SGE.AU9999", "SGE.AUTD", "SGE.AU100G", "SGE.MAUTD", "SHFE.AU0"})
+	s.fetchAndStore(ctx, "sge", []string{"SGE.AU9999"})
+}
+
+func (s *Scheduler) tickIntl(ctx context.Context) {
+	s.fetchAndStore(ctx, "sina", []string{"XAU.USD", "XAU.GC"})
+}
+
+func (s *Scheduler) tickICBC(ctx context.Context) {
+	s.fetchAndStore(ctx, "icbc", []string{"BANK.ICBC.ACC", "BANK.ICBC.ACCUM", "BANK.ICBC.PAPER"})
+	s.fetchAndStore(ctx, "jd", []string{"BANK.CZB.ACC"})
+}
+
+func (s *Scheduler) tickBrand(ctx context.Context) {
+	s.fetchAndStore(ctx, "brand", []string{
+		"BRAND.CTF.RETAIL", "BRAND.CTF.BAR.CRAFT", "BRAND.CTF.INVEST", "BRAND.CTF.RECYCLE",
+		"BRAND.LKF.RETAIL", "BRAND.LKF.RECYCLE", "BRAND.LKF.EXCHANGE",
+		"BRAND.ZLF.RETAIL.999", "BRAND.ZLF.RETAIL.9999",
+	})
+}
+
+// ---- 日更档 ----
+
+// dailyTasks 日更任务定义：任务名 → (来源, symbols, 触发时刻列表 HH:MM)。
+type dailyTask struct {
+	source  string
+	symbols []string
+	times   []string // "HH:MM"
+}
+
+func (s *Scheduler) dailyTasks() []dailyTask {
+	return []dailyTask{
+		{source: "jijinhao", symbols: []string{
+			"BANK.ICBC.BAR", "BANK.CCB.BAR", "BANK.BOC.BAR", "BANK.ABC.BAR",
+			"BANK.PINGAN.BAR", "BANK.SPDB.BAR", "BANK.CHINAGOLD.BAR",
+			"BRAND.CTF.RETAIL", "BRAND.CSS.RETAIL", "BRAND.LM.RETAIL", "BRAND.CTF.BAR.CRAFT",
+		}, times: []string{"10:30", "14:00"}},
+		{source: "huangjinjiage", symbols: s.registry["huangjinjiage"].Symbols(), times: []string{"10:30", "11:00", "15:00"}},
+	}
+}
+
+func (s *Scheduler) tickDaily(ctx context.Context) {
+	now := time.Now().In(calendar.Cst)
+	today := now.Format("2006-01-02")
+	hm := now.Format("15:04")
+	for _, task := range s.dailyTasks() {
+		key := task.source
+		due := false
+		for _, tt := range task.times {
+			if hm == tt {
+				due = true
+				break
+			}
+		}
+		if !due {
+			continue
+		}
+		s.mu.Lock()
+		done := s.lastRunDaily[key+"_slot_"+hm] == today
+		s.mu.Unlock()
+		if done {
+			continue // 幂等键：当日该时段已跑过
+		}
+		log.Printf("[scheduler] 日更任务 %s @%s 启动", key, hm)
+		s.fetchAndStore(ctx, task.source, task.symbols)
+		s.mu.Lock()
+		s.lastRunDaily[key+"_slot_"+hm] = today
+		s.mu.Unlock()
+	}
+}
+
+// ---- 告警 ----
+
+// Alerter 钉钉 webhook 告警，同类告警 min_interval 去重；webhook 为空则只记日志。
+type Alerter struct {
+	webhook     string
+	minInterval time.Duration
+
+	mu       sync.Mutex
+	lastSent map[string]time.Time
+}
+
+func NewAlerter(webhook string, minInterval time.Duration) *Alerter {
+	return &Alerter{webhook: webhook, minInterval: minInterval, lastSent: make(map[string]time.Time)}
+}
+
+func (a *Alerter) Send(ctx context.Context, kind, msg string) {
+	full := fmt.Sprintf("[gold-price-hub][%s] %s", kind, msg)
+	log.Printf("[alert] %s", full)
+	if a.webhook == "" {
+		return
+	}
+	a.mu.Lock()
+	if last, ok := a.lastSent[kind]; ok && time.Since(last) < a.minInterval {
+		a.mu.Unlock()
+		return // 同类告警去重
+	}
+	a.lastSent[kind] = time.Now()
+	a.mu.Unlock()
+
+	body, _ := json.Marshal(map[string]any{
+		"msgtype": "text",
+		"text":    map[string]string{"content": full},
+	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.webhook, bytes.NewReader(body))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		log.Printf("[alert] 钉钉发送失败: %v", err)
+		return
+	}
+	resp.Body.Close()
+}
