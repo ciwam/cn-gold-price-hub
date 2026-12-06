@@ -88,8 +88,12 @@ func handlePrices(deps Dependencies) http.HandlerFunc {
 			writeError(w, http.StatusInternalServerError, "internal", err.Error())
 			return
 		}
-		items := make([]PriceItem, 0, len(rows))
 		now := time.Now()
+		// 同一 symbol+price_type 可能有多源（jijinhao/huangjinjiage 互为备份），
+		// 展示去重：只保留报价时间最新的一条
+		type dedupKey struct{ symbol, ptype string }
+		latest := make(map[dedupKey]PriceItem, len(rows))
+		order := make([]dedupKey, 0, len(rows))
 		for _, row := range rows {
 			item := PriceItem{
 				Symbol:    row.Symbol,
@@ -111,7 +115,17 @@ func handlePrices(deps Dependencies) http.HandlerFunc {
 				pct := (row.Price - prev) / prev * 100
 				item.ChangePct = &pct
 			}
-			items = append(items, item)
+			key := dedupKey{row.Symbol, row.PriceType}
+			if prev, ok := latest[key]; !ok || item.QuoteTime > prev.QuoteTime {
+				if !ok {
+					order = append(order, key)
+				}
+				latest[key] = item
+			}
+		}
+		items := make([]PriceItem, 0, len(order))
+		for _, key := range order {
+			items = append(items, latest[key])
 		}
 		writeJSON(w, http.StatusOK, PricesResponse{
 			UpdatedAt:    now.In(calendar.Cst).Format(time.RFC3339),
