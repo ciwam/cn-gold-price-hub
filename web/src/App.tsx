@@ -118,24 +118,23 @@ export default function App() {
         note="品牌挂牌价为总部指导价，门店实际成交通常低 10-30 元/克（克减活动），以门店为准"
       />
       <PriceSection title="品牌投资金条" items={brandBars} />
+      {/* 回收 / 换购：品牌精确价 + 银行/品牌回购估算区间（银行无公开接口，SGE−价差估算） */}
       <PriceSection title="品牌回收 / 换购" items={brandRecycle} note="现金回收与换购抵扣为不同口径" />
       <PriceSection title="市场回收参考" items={marketRecycle} note="来源为市场综合报价，仅供参考" />
-
-      {/* 回收估算（M3）：SGE−价差区间，随主锚刷新 */}
       <section className="section">
-        <h2>黄金回收参考价</h2>
+        <h2>银行回购参考</h2>
         <p className="section-note">
-          按「上金所 Au99.99 − 回收价差」估算
+          银行回购无公开报价，按「上金所 Au99.99 − 回收价差」估算
           {recycle?.anchors["SGE.AU9999"] != null && (
             <>（锚点 {recycle.anchors["SGE.AU9999"].toFixed(2)} 元/克）</>
           )}
         </p>
         {recycle && recycle.ranges.length > 0 ? (
           <div className="grid">
-            {recycle.ranges.map((r) => (
+            {recycle.ranges.filter((r) => r.kind === "bank").map((r) => (
               <div className="card" key={r.kind}>
                 <div className="price-name">
-                  {r.kind === "bank" ? "银行回收" : "品牌回收"}
+                  工行等银行回购
                   <span className="badge">估算</span>
                 </div>
                 <div className="price-value">
@@ -143,14 +142,14 @@ export default function App() {
                   <span className="price-unit"> 元/克</span>
                 </div>
                 <div className="price-meta">
-                  <span className="muted">误差可达 ±5 元/克，以实际报价为准</span>
+                  <span className="muted">误差可达 ±5 元/克，以银行实际报价为准</span>
                 </div>
               </div>
             ))}
           </div>
         ) : (
           <div className="card muted" style={{ padding: 14, fontSize: 13 }}>
-            暂无可用的回收估算（等待 Au99.99 报价）
+            暂无可用的回购估算（等待 Au99.99 报价）
           </div>
         )}
       </section>
