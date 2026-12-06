@@ -74,7 +74,7 @@ func Load(args []string) (*Config, error) {
 	cfg := defaults()
 
 	fs := flag.NewFlagSet("gold-price-hub", flag.ContinueOnError)
-	configPath := fs.String("config", "config.yaml", "配置文件路径")
+	configPath := fs.String("config", "deploy/config.yaml", "配置文件路径")
 	dataDir := fs.String("data-dir", "", "SQLite 数据目录（覆盖 config）")
 	logDir := fs.String("log-dir", "", "日志目录（覆盖 config）")
 	holidays := fs.String("holidays", "holidays.json", "交易日历（节假日）JSON 路径")

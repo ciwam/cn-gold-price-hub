@@ -16,7 +16,8 @@ sudo mkdir -p /opt/gold-price-hub
 sudo tar -xzf gold-price-hub-linux-amd64.tar.gz -C /opt/gold-price-hub
 cd /opt/gold-price-hub
 
-# 可选：放一份 config.yaml（不带则全用默认值，见 README/方案 §七）
+# 可选：放一份 config.yaml（不带则全用默认值，见方案 §七）
+# 服务默认读 ./deploy/config.yaml，放别处时用 -config 指定
 # 首次手动跑一次确认能启动（Ctrl-C 退出）
 sudo -u goldprice ./gold-price-hub
 ```
