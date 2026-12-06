@@ -36,6 +36,7 @@ usage() {
   echo "  run-bg     后台运行服务（日志: ${BG_LOG}）"
   echo "  stop       停止后台运行的服务"
   echo "  build      构建 linux-amd64 发布包（${DIST_DIR}/）"
+  echo "  deploy     构建并部署到远程服务器（清理→构建→上传→更新服务→健康检查→清理）"
   echo "  clean      清理构建与运行缓存"
   echo
   echo "说明: run/run-bg/build 在开始与结束时均自动执行一次缓存清理（双清理）。"
@@ -139,11 +140,120 @@ cmd_build() {
   # trap EXIT 会在退出时再执行一次 do_clean
 }
 
+# ---- 远程部署（deploy 命令）----
+
+# 远程服务器（参考项目 deploy.sh 惯例；密码用 SSHPASS 环境变量）
+SSH_HOST="qing@8.141.92.18"
+SSH_PORT="23022"
+REMOTE_DIR="/opt/cn-gold-price-hub"
+REMOTE_BIN="${BIN_NAME}"
+REMOTE_PORT="23039"
+LOCAL_TARBALL="${DIST_DIR}/${BIN_NAME}-linux-amd64.tar.gz"
+HEALTH_PATH="/api/health"
+
+SSH_CMD() { sshpass -e ssh "${SSH_HOST}" -p"${SSH_PORT}" "$@"; }
+SCP_CMD() { sshpass -e scp -P"${SSH_PORT}" "$@"; }
+
+check_sshpass() {
+  if [ -z "${SSHPASS:-}" ]; then
+    echo ">>> 请先设置远程密码环境变量: export SSHPASS=<密码>"
+    exit 1
+  fi
+}
+
+# cmd_deploy 流程：清理 → 构建 → 上传(原子切换) → 更新服务 → 健康检查 → 清理
+cmd_deploy() {
+  check_sshpass
+  trap 'do_clean' EXIT
+  trap 'exit 143' TERM
+
+  do_clean                       # 1. 清理缓存
+  cmd_build_local                # 2. 本地构建打包（不重复清理）
+
+  bold "==> 上传到远程 ${REMOTE_DIR}"
+  SSH_CMD "mkdir -p ${REMOTE_DIR}/data ${REMOTE_DIR}/logs ${REMOTE_DIR}/tmp"
+  local ts remote_tmp
+  ts="$(date +%Y%m%d-%H%M%S)"
+  remote_tmp="${REMOTE_DIR}/tmp"
+  # 二进制与 config.yaml 先传 tmp，成功后原子切换（服务不中断）
+  SCP_CMD "${DIST_DIR}/${BIN_NAME}-linux-amd64" "${SSH_HOST}:${remote_tmp}/${REMOTE_BIN}.new"
+  SCP_CMD "${DEPLOY_DIR}/config.yaml" "${SSH_HOST}:${remote_tmp}/config.yaml.new"
+  SSH_CMD "chmod +x ${remote_tmp}/${REMOTE_BIN}.new
+           if [ -f ${REMOTE_DIR}/${REMOTE_BIN} ]; then mv ${REMOTE_DIR}/${REMOTE_BIN} ${remote_tmp}/${REMOTE_BIN}.bak-${ts}; fi
+           if [ -f ${REMOTE_DIR}/config.yaml ]; then mv ${REMOTE_DIR}/config.yaml ${remote_tmp}/config.yaml.bak-${ts}; fi
+           mv ${remote_tmp}/${REMOTE_BIN}.new ${REMOTE_DIR}/${REMOTE_BIN}
+           mv ${remote_tmp}/config.yaml.new ${REMOTE_DIR}/config.yaml
+           cd ${remote_tmp} && ls -t ${REMOTE_BIN}.bak-* 2>/dev/null | tail -n +4 | xargs -r rm -f"
+  echo "    新二进制已就位（旧版备份 ${remote_tmp}/${REMOTE_BIN}.bak-${ts}，保留最近 3 份）"
+
+  # 3. 更新服务：优雅停旧 → 启新
+  local old_pid
+  old_pid="$(SSH_CMD "pgrep -x ${REMOTE_BIN} | head -1" || true)"
+  if [ -n "${old_pid}" ]; then
+    bold "==> 停止远程服务 (pid ${old_pid})"
+    SSH_CMD "kill ${old_pid}" || true
+    for _ in $(seq 1 10); do
+      SSH_CMD "kill -0 ${old_pid} 2>/dev/null" || break
+      sleep 1
+    done
+    SSH_CMD "kill -0 ${old_pid} 2>/dev/null" && SSH_CMD "kill -9 ${old_pid}" || true
+  else
+    echo "    远程服务未运行"
+  fi
+
+  bold "==> 启动远程服务 (:${REMOTE_PORT})"
+  # 启动逻辑放远程脚本执行（ssh 直接跑 nohup 会等待子进程输出管道）
+  cat > "${DIST_DIR}/start-remote.sh" <<STARTSCRIPT
+#!/bin/bash
+cd ${REMOTE_DIR}
+nohup ./${REMOTE_BIN} -config config.yaml -data-dir data -log-dir logs >>logs/server.log 2>&1 < /dev/null &
+echo \$!
+STARTSCRIPT
+  SCP_CMD "${DIST_DIR}/start-remote.sh" "${SSH_HOST}:${REMOTE_DIR}/start-remote.sh"
+  SSH_CMD "chmod +x ${REMOTE_DIR}/start-remote.sh && ${REMOTE_DIR}/start-remote.sh"
+
+  # 4. 健康检查
+  bold "==> 等待健康检查 (${HEALTH_PATH})"
+  local started=0 http_code
+  for i in $(seq 1 10); do
+    sleep 2
+    http_code="$(SSH_CMD "curl -s -o /dev/null -w '%{http_code}' http://localhost:${REMOTE_PORT}${HEALTH_PATH} 2>/dev/null" || true)"
+    if [[ "${http_code}" == "200" ]]; then
+      echo "    服务健康 (HTTP 200，第 ${i} 次检查)"
+      started=1
+      break
+    fi
+    echo "    第 ${i} 次检查未就绪，继续等待…"
+  done
+
+  if [ "${started}" -eq 1 ]; then
+    bold "==> 部署完成: ${REMOTE_DIR} (:${REMOTE_PORT})"
+  else
+    echo ">>> 服务启动失败，最近日志："
+    SSH_CMD "tail -20 ${REMOTE_DIR}/logs/server.log" || true
+    exit 1
+  fi
+  # trap EXIT 会再执行一次 do_clean（5. 清理缓存）
+}
+
+# cmd_build_local 纯构建（不做清理），供 deploy 复用
+cmd_build_local() {
+  bold "==> 构建前端 + linux-amd64"
+  (cd web && npm run build >/dev/null 2>&1) || { echo "前端构建失败"; exit 1; }
+  rm -rf internal/webui/dist
+  cp -r web/dist internal/webui/dist
+  mkdir -p "${DIST_DIR}"
+  local out="${DIST_DIR}/${BIN_NAME}-linux-amd64"
+  CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" \
+    -o "${out}" ./cmd/server
+}
+
 case "${1:-}" in
   run)    shift; cmd_run "$@" ;;
   run-bg) shift; cmd_run_bg "$@" ;;
   stop)   cmd_stop ;;
   build)  shift; cmd_build "$@" ;;
+  deploy) shift; cmd_deploy "$@" ;;
   clean)  do_clean ;;
   ""|-h|--help|help) usage ;;
   *) echo "未知命令: $1"; echo; usage; exit 1 ;;
