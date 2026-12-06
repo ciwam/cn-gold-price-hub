@@ -107,8 +107,15 @@ func run(args []string) error {
 	if err := os.MkdirAll(cfg.LogDir, 0o755); err != nil {
 		return fmt.Errorf("创建日志目录 %s: %w", cfg.LogDir, err)
 	}
-	// 应用日志按天滚动 logs/app-YYYYMMDD.log（方案 §四 钉死）
-	log.SetOutput(io.MultiWriter(os.Stderr, ops.NewRotatingLogger(cfg.LogDir)))
+	// 应用日志按天滚动 logs/app-YYYYMMDD.log（方案 §四 钉死）。
+	// stderr 仅在终端直连时镜像（本地 dev.sh run 看控制台）；
+	// 输出被重定向到文件时（远程 nohup 的 server.log）不再镜像，
+	// 否则与 app-*.log 完全重复且 server.log 无限增长。
+	errW := io.Writer(os.Stderr)
+	if fi, err := os.Stderr.Stat(); err != nil || (fi.Mode()&os.ModeCharDevice) == 0 {
+		errW = io.Discard
+	}
+	log.SetOutput(io.MultiWriter(errW, ops.NewRotatingLogger(cfg.LogDir)))
 	log.Printf("配置加载完成: addr=%s data=%s logs=%s", cfg.Server.Addr, cfg.DataDir, cfg.LogDir)
 
 	cal, err := calendar.Load(cfg.HolidaysPath)
