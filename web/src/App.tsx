@@ -42,7 +42,7 @@ export default function App() {
   ]);
   const headline =
     items.find((i) => i.symbol === "SGE.AU9999") ??
-    items.find((i) => i.symbol === "BANK.ICBC.ACC") ??
+    items.find((i) => i.symbol === "BANK.ICBC.ACCUM") ??
     items.find((i) => HEADLINE_FALLBACK_TYPES.has(i.price_type) && i.currency === "CNY" && !i.stale);
   const headlineIsAnchor = headline?.symbol === "SGE.AU9999";
   const intl = items.filter((i) => i.price_type === "intl" || i.symbol === "SHFE.AU0");
