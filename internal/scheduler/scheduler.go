@@ -212,6 +212,8 @@ func (s *Scheduler) dailyTasks() []dailyTask {
 			"BRAND.CTF.RETAIL", "BRAND.CSS.RETAIL", "BRAND.LM.RETAIL", "BRAND.CTF.BAR.CRAFT",
 		}, times: []string{"10:30", "14:00"}},
 		{source: "huangjinjiage", symbols: s.registry["huangjinjiage"].Symbols(), times: []string{"10:30", "11:00", "15:00"}},
+		// SHAU 上海金基准价：每日早盘 10:15 定价（日更口径，不受交易时段门控）
+		{source: "sge", symbols: []string{"SGE.SHAU"}, times: []string{"10:30", "14:00"}},
 	}
 }
 

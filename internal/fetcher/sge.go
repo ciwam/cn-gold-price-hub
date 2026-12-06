@@ -159,7 +159,7 @@ func reconstructSGEQuoteTime(lastTime string, cutoff time.Time) time.Time {
 }
 
 // fetchSHAU 上海金基准价：HTML 表格行 [交易日期, 合约, 场次, 轮次, 价格, 申报量]。
-// 仲裁锚点取最近交易日的早盘第 1 轮定价（方案 §四：取 10:15 上午价）。
+// 取最近交易日的第 1 轮定价（优先早盘，该日缺早盘场次则取午盘，方案 §四 仲裁锚点）。
 func (f *SGEFetcher) fetchSHAU(ctx context.Context, now time.Time) (PricePoint, error) {
 	end := now.In(Cst).Format("2006-01-02")
 	start := now.In(Cst).AddDate(0, 0, -7).Format("2006-01-02")
@@ -167,25 +167,38 @@ func (f *SGEFetcher) fetchSHAU(ctx context.Context, now time.Time) (PricePoint, 
 	if err != nil {
 		return PricePoint{}, err
 	}
-	var price float64
-	var tradeDate string
+	type row struct {
+		date    string
+		morning bool
+		price   float64
+	}
+	var rows []row
 	for _, r := range sgeTableRowRe.FindAllStringSubmatch(string(raw), -1) {
 		// 9 列：r[1]=序号 r[2]=日期 r[3]=合约 r[4]=场次 r[5]=轮次 r[6]=价格
-		if strings.TrimSpace(r[3]) != "SHAU" {
+		if strings.TrimSpace(r[3]) != "SHAU" || strings.TrimSpace(r[5]) != "1" {
 			continue
 		}
-		if strings.Contains(r[4], "早盘") && strings.TrimSpace(r[5]) == "1" {
-			p, err := strconv.ParseFloat(strings.TrimSpace(r[6]), 64)
-			if err != nil || p <= 0 {
-				continue
-			}
-			price = p
-			tradeDate = strings.TrimSpace(r[2])
+		p, err := strconv.ParseFloat(strings.TrimSpace(r[6]), 64)
+		if err != nil || p <= 0 {
+			continue
+		}
+		rows = append(rows, row{
+			date:    strings.TrimSpace(r[2]),
+			morning: strings.Contains(r[4], "早盘"),
+			price:   p,
+		})
+	}
+	if len(rows) == 0 {
+		return PricePoint{}, fmt.Errorf("未找到 SHAU 第 1 轮定价")
+	}
+	// 日期最新优先；同日早盘优先于午盘
+	best := rows[0]
+	for _, r := range rows[1:] {
+		if r.date > best.date || (r.date == best.date && r.morning && !best.morning) {
+			best = r
 		}
 	}
-	if price <= 0 {
-		return PricePoint{}, fmt.Errorf("未找到早盘 SHAU 定价")
-	}
+	price, tradeDate := best.price, best.date
 	quoteTime := now
 	if t, err := time.ParseInLocation("2006-01-02", tradeDate, Cst); err == nil {
 		quoteTime = t

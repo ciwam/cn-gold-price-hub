@@ -1,12 +1,24 @@
 import type { PriceItem } from "./types";
 import { priceTypeLabel, symbolName } from "./types";
 
+// 日更口径 price_type（每日更新一次，滞后阈值 26h；其余为实时档 5h）。
+const DAILY_PRICE_TYPES = new Set([
+  "bank_investment_bar",
+  "brand_retail",
+  "brand_investment_bar",
+  "brand_recycle",
+  "brand_exchange_deduct",
+  "market_recycle",
+  "shau_benchmark",
+]);
+
 // PriceCell 三态展示组件（方案 §四 钉死）：
 // 正常 = 值 + 来源 + 更新时间；滞后 = 灰显 + 提示；不可用 = 「数据暂不可用」。
 export function PriceCell({ item }: { item: PriceItem }) {
   const quote = new Date(item.quote_time);
   const lagMs = Date.now() - quote.getTime();
-  const lagging = item.stale || lagMs > (item.price_type.startsWith("bank") ? 26 : 5) * 3600 * 1000;
+  const lagHours = DAILY_PRICE_TYPES.has(item.price_type) ? 26 : 5;
+  const lagging = item.stale || lagMs > lagHours * 3600 * 1000;
 
   return (
     <div className={`price-cell${lagging ? " lagging" : ""}`}>
