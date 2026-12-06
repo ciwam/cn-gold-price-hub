@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/ciwang/gold-price-hub/internal/fetcher"
 	"github.com/ciwang/gold-price-hub/internal/scheduler"
 	"github.com/ciwang/gold-price-hub/internal/store"
+	"github.com/ciwang/gold-price-hub/internal/webui"
 )
 
 func main() {
@@ -58,6 +60,21 @@ func buildRegistry() map[string]fetcher.Fetcher {
 		"sge":           fetcher.NewSGEFetcher(sgeClient),
 		"jd":            fetcher.NewJDFetcher(defaultClient),
 	}
+}
+
+// rootHandler /api 走 API，其余走 embed 的前端静态文件。
+func rootHandler(apiH http.Handler) http.Handler {
+	webH, err := webui.Handler()
+	if err != nil {
+		log.Fatalf("前端资源加载失败（需先 cd web && npm run build）: %v", err)
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			apiH.ServeHTTP(w, r)
+			return
+		}
+		webH.ServeHTTP(w, r)
+	})
 }
 
 func run(args []string) error {
@@ -103,7 +120,7 @@ func run(args []string) error {
 
 	srv := &http.Server{
 		Addr:              cfg.Server.Addr,
-		Handler:           api.Handler(api.Dependencies{DB: st, Cache: c, Cal: cal, FrontendPoll: cfg.FrontendPoll, IdlePoll: 60 * time.Second}),
+		Handler:           rootHandler(api.Handler(api.Dependencies{DB: st, Cache: c, Cal: cal, FrontendPoll: cfg.FrontendPoll, IdlePoll: 60 * time.Second})),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 

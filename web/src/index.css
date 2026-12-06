@@ -1,0 +1,67 @@
+:root {
+  --bg: #f6f6f4;
+  --card: #ffffff;
+  --text: #1a1a1a;
+  --muted: #8a8a86;
+  --up: #d0342c;   /* 中国市场惯例：涨红 */
+  --down: #0a8f4e; /* 跌绿 */
+  --border: #e5e5e0;
+  --lag: #b98900;
+  font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+  color-scheme: light;
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); }
+
+.app { max-width: 860px; margin: 0 auto; padding: 16px 16px 48px; }
+
+/* 断连提示 */
+.offline-bar {
+  background: #fff3cd; color: #7a5b00; border: 1px solid #f0dc9c;
+  border-radius: 8px; padding: 8px 12px; margin-bottom: 12px; font-size: 13px;
+}
+
+/* 头部 */
+.headline { background: var(--card); border-radius: 12px; padding: 20px; margin-bottom: 16px; border: 1px solid var(--border); }
+.headline h1 { margin: 0 0 8px; font-size: 15px; color: var(--muted); font-weight: 500; }
+.headline-price { font-size: 44px; font-weight: 700; letter-spacing: -1px; line-height: 1.1; }
+.headline-price .unit { font-size: 16px; font-weight: 400; color: var(--muted); }
+.headline-meta { margin-top: 6px; font-size: 12px; color: var(--muted); }
+.market-status { margin-top: 12px; font-size: 13px; }
+.market-status.open { color: var(--down); }
+.market-status.closed { color: var(--muted); }
+.muted { color: var(--muted); }
+
+/* 分组 */
+.section { margin-top: 24px; }
+.section h2 { font-size: 16px; margin: 0 0 4px; }
+.section-note { margin: 0 0 10px; font-size: 12px; color: var(--muted); }
+.grid { display: grid; grid-template-columns: 1fr; gap: 10px; }
+
+@media (min-width: 768px) {
+  .grid { grid-template-columns: repeat(3, 1fr); }
+}
+
+/* 卡片 */
+.card {
+  background: var(--card); border: 1px solid var(--border);
+  border-radius: 10px; padding: 14px;
+}
+.price-name { font-size: 13px; color: var(--muted); margin-bottom: 6px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.badge {
+  font-size: 10px; background: #f0f0ec; color: var(--muted);
+  padding: 1px 6px; border-radius: 4px;
+}
+.price-value { font-size: 24px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.price-value .price-unit { font-size: 12px; font-weight: 400; color: var(--muted); }
+.price-meta { display: flex; gap: 10px; margin-top: 4px; font-size: 11px; color: var(--muted); flex-wrap: wrap; }
+.price-meta .up { color: var(--up); }
+.price-meta .down { color: var(--down); }
+.price-cell.lagging .price-value { color: var(--muted); }
+.lag-note { margin-top: 6px; font-size: 11px; color: var(--lag); }
+.price-cell.unavailable .price-value { font-size: 16px; font-weight: 400; }
+
+/* 页脚 */
+.footer { margin-top: 32px; font-size: 12px; color: var(--muted); line-height: 1.7; }
+.footer p { margin: 4px 0; }

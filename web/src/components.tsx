@@ -1,0 +1,84 @@
+import type { PriceItem } from "./types";
+import { priceTypeLabel, symbolName } from "./types";
+
+// PriceCell 三态展示组件（方案 §四 钉死）：
+// 正常 = 值 + 来源 + 更新时间；滞后 = 灰显 + 提示；不可用 = 「数据暂不可用」。
+export function PriceCell({ item }: { item: PriceItem }) {
+  const quote = new Date(item.quote_time);
+  const lagMs = Date.now() - quote.getTime();
+  const lagging = item.stale || lagMs > (item.price_type.startsWith("bank") ? 26 : 5) * 3600 * 1000;
+
+  return (
+    <div className={`price-cell${lagging ? " lagging" : ""}`}>
+      <div className="price-value">
+        {item.price.toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+        <span className="price-unit"> {item.currency === "CNY" ? "元/克" : `${item.currency}/${item.unit}`}</span>
+      </div>
+      <div className="price-meta">
+        {item.change_pct != null && (
+          <span className={item.change_pct >= 0 ? "up" : "down"}>
+            {item.change_pct >= 0 ? "▲" : "▼"} {Math.abs(item.change_pct).toFixed(2)}%
+          </span>
+        )}
+        <span className="source">{sourceName(item.source)}</span>
+        <span className="time">{fmtTime(item.quote_time)}</span>
+      </div>
+      {lagging && <div className="lag-note">数据更新于 {fmtTime(item.quote_time)}，可能滞后</div>}
+    </div>
+  );
+}
+
+export function UnavailableCell({ name }: { name: string }) {
+  return (
+    <div className="price-cell unavailable">
+      <div className="price-name">{name}</div>
+      <div className="price-value muted">数据暂不可用</div>
+    </div>
+  );
+}
+
+export function sourceName(s: string): string {
+  const names: Record<string, string> = {
+    sina: "新浪财经",
+    icbc: "工商银行",
+    jijinhao: "金投网",
+    brand: "品牌官方",
+    huangjinjiage: "今日金价网",
+    sge: "上海黄金交易所",
+    jd: "京东金融",
+  };
+  return names[s] ?? s;
+}
+
+export function fmtTime(iso: string): string {
+  const d = new Date(iso);
+  return d.toLocaleString("zh-CN", {
+    timeZone: "Asia/Shanghai",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+// PriceSection 一组价格（按 price_type 分组渲染）。
+export function PriceSection({ title, items, note }: { title: string; items: PriceItem[]; note?: string }) {
+  if (items.length === 0) return null;
+  return (
+    <section className="section">
+      <h2>{title}</h2>
+      {note && <p className="section-note">{note}</p>}
+      <div className="grid">
+        {items.map((it) => (
+          <div key={it.symbol} className="card">
+            <div className="price-name">
+              {symbolName(it.symbol)}
+              <span className="badge">{priceTypeLabel(it.price_type)}</span>
+            </div>
+            <PriceCell item={it} />
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}

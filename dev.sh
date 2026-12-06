@@ -43,7 +43,7 @@ usage() {
 do_clean() {
   bold "==> 清理缓存"
   go clean -cache -testcache 2>/dev/null || true
-  rm -rf "${DIST_DIR}" "${BIN_NAME}" "${BIN_NAME}.exe"
+  rm -rf "${DIST_DIR}" "${BIN_NAME}" "${BIN_NAME}.exe" internal/webui/dist
   # data/ logs/ 是运行产物，保留目录本身，清空内容
   [ -d data ] && find data -mindepth 1 -delete 2>/dev/null || true
   [ -d logs ] && find logs -mindepth 1 -delete 2>/dev/null || true
@@ -52,6 +52,12 @@ do_clean() {
 
 cmd_run() {
   do_clean
+  # 前端 dist 拷入 embed 目录（无 dist 则先构建）
+  if [ ! -d web/dist ]; then
+    echo "==> 构建前端"
+    (cd web && npm run build >/dev/null 2>&1) || { echo "前端构建失败"; exit 1; }
+  fi
+  rm -rf internal/webui/dist && cp -r web/dist internal/webui/dist
   local child
   go run ./cmd/server "$@" &
   child=$!
@@ -114,7 +120,12 @@ cmd_build() {
   do_clean
   trap 'do_clean' EXIT
   trap 'exit 143' TERM
-  bold "==> 构建 linux-amd64"
+  bold "==> 构建前端 + linux-amd64"
+  # 前端：构建并拷入 embed 目录
+  (cd web && npm run build >/dev/null 2>&1) || { echo "前端构建失败"; exit 1; }
+  rm -rf internal/webui/dist
+  cp -r web/dist internal/webui/dist
+  # 后端：交叉编译
   mkdir -p "${DIST_DIR}"
   local out="${DIST_DIR}/${BIN_NAME}-linux-amd64"
   CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" \

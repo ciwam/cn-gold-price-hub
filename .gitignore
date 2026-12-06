@@ -3,3 +3,6 @@
 *.db
 *.db-wal
 *.db-shm
+/internal/webui/dist/
+node_modules/
+web/dist/
