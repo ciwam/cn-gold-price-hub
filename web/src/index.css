@@ -83,3 +83,12 @@ body { margin: 0; background: var(--bg); color: var(--text); }
 .spark-footer .up { color: var(--up); }
 .spark-footer .down { color: var(--down); }
 .spark-empty { color: var(--muted); font-size: 13px; padding: 32px 0; text-align: center; }
+
+/* 悬停十字线与数值气泡 */
+.spark-cursor { pointer-events: none; }
+.spark-tip-bg {
+  fill: rgba(26, 26, 26, 0.88);
+  stroke: none;
+}
+.spark-tip-price { fill: #fff; font-size: 14px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.spark-tip-date { fill: rgba(255, 255, 255, 0.75); font-size: 11px; }

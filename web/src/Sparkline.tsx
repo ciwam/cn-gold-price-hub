@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 interface HistoryPoint {
   trade_date: string;
@@ -13,15 +13,19 @@ const RANGES = [
 ] as const;
 
 // Sparkline 纯 SVG 走势图（不加图表库）：折线 + 端点价 + 涨跌着色。
+// 鼠标悬停/触摸时显示十字线与当日收盘价（pointer events，桌面与移动端一致）。
 export function Sparkline({ symbol, name }: { symbol: string; name: string }) {
   const [days, setDays] = useState<number>(30);
   const [points, setPoints] = useState<HistoryPoint[] | null>(null);
   const [err, setErr] = useState(false);
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const svgRef = useRef<SVGSVGElement | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     setPoints(null);
     setErr(false);
+    setHoverIdx(null);
     fetch(`/api/prices/history?symbol=${encodeURIComponent(symbol)}&days=${days}`)
       .then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
       .then((d) => {
@@ -56,6 +60,28 @@ export function Sparkline({ symbol, name }: { symbol: string; name: string }) {
   const last = points[points.length - 1];
   const changePct = ((last.price - prices[0]) / prices[0]) * 100;
 
+  // 悬停点：指针位置 → 最近数据下标（viewBox 坐标换算，preserveAspectRatio=none 拉伸下仍准确）
+  const pickIdx = (clientX: number): number | null => {
+    const svg = svgRef.current;
+    if (!svg) return null;
+    const rect = svg.getBoundingClientRect();
+    if (rect.width === 0) return null;
+    // x 按线性映射反解（宽度方向拉伸）
+    const vx = ((clientX - rect.left) / rect.width) * w;
+    const t = Math.min(Math.max((vx - pad.l) / (w - pad.l - pad.r), 0), 1);
+    const idx = Math.round(t * (points.length - 1));
+    if (idx < 0 || idx > points.length - 1) return null;
+    return idx;
+  };
+
+  const onPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    setHoverIdx(pickIdx(e.clientX));
+  };
+
+  const hover = hoverIdx != null ? points[hoverIdx] : null;
+  // 气泡贴近左右边缘时内收，避免裁切
+  const tipX = hover ? Math.min(Math.max(x(hoverIdx!), 40), w - pad.r - 40) : 0;
+
   return (
     <div className="spark">
       <div className="spark-header">
@@ -72,7 +98,18 @@ export function Sparkline({ symbol, name }: { symbol: string; name: string }) {
           ))}
         </div>
       </div>
-      <svg viewBox={`0 0 ${w} ${h}`} className="spark-svg" preserveAspectRatio="none">
+      <svg
+        ref={svgRef}
+        viewBox={`0 0 ${w} ${h}`}
+        className="spark-svg"
+        preserveAspectRatio="none"
+        onPointerMove={onPointerMove}
+        onPointerDown={onPointerMove}
+        onPointerLeave={() => setHoverIdx(null)}
+        onPointerUp={() => setHoverIdx(null)}
+        onTouchStart={(e) => e.preventDefault()}
+        style={{ touchAction: "none" }}
+      >
         <path d={line} fill="none" stroke={color} strokeWidth="1.8" />
         <circle cx={x(points.length - 1)} cy={y(last.price)} r="3" fill={color} />
         <text x={w - pad.r + 6} y={y(last.price) + 4} className="spark-label" fill={color}>
@@ -84,6 +121,26 @@ export function Sparkline({ symbol, name }: { symbol: string; name: string }) {
         <text x={w - pad.r + 6} y={y(max) + 4} className="spark-label muted">
           {max.toFixed(2)}
         </text>
+
+        {hover && (
+          <g className="spark-cursor">
+            <line
+              x1={x(hoverIdx!)} y1={pad.t}
+              x2={x(hoverIdx!)} y2={h - pad.b}
+              stroke="var(--muted)" strokeWidth="1" strokeDasharray="3 3"
+            />
+            <circle cx={x(hoverIdx!)} cy={y(hover.price)} r="4" fill={color} stroke="var(--card)" strokeWidth="1.5" />
+            <g transform={`translate(${tipX}, ${pad.t})`}>
+              <rect x={-44} y={0} width={88} height={40} rx={6} className="spark-tip-bg" />
+              <text x={0} y={17} textAnchor="middle" className="spark-tip-price">
+                {hover.price.toFixed(2)}
+              </text>
+              <text x={0} y={32} textAnchor="middle" className="spark-tip-date">
+                {hover.trade_date.slice(5).replace("-", "/")}
+              </text>
+            </g>
+          </g>
+        )}
       </svg>
       <div className="spark-footer">
         <span>{points[0].trade_date} ~ {last.trade_date}</span>
