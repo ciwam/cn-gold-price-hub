@@ -6,6 +6,23 @@ interface HistoryPoint {
   price: number;
 }
 
+// last_ts 取最后一个点的 ts（辅助函数，避免 points 未定义时的空访问）。
+function last_ts(points: HistoryPoint[]): string {
+  return points[points.length - 1]?.ts ?? "";
+}
+
+// tipDate 悬停日期：历史日 K 显示「MM/DD」，当天分时点带时分「MM/DD HH:MM」
+// （分时点与日 K 同一天时只有带时分才能区分位置）。
+function tipDate(tradeDate: string, ts: string, lastTradeDate: string): string {
+  const md = tradeDate.slice(5).replace("-", "/");
+  if (tradeDate !== lastTradeDate) return md;
+  const d = new Date(ts);
+  if (isNaN(d.getTime())) return md;
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  return `${md} ${hh}:${mm}`;
+}
+
 const RANGES = [
   { days: 7, label: "7 天" },
   { days: 30, label: "30 天" },
@@ -64,7 +81,16 @@ export function Sparkline({ symbols }: { symbols: { symbol: string; name: string
   const min = Math.min(...prices);
   const max = Math.max(...prices);
   const span = max - min || 1;
-  const x = (i: number) => pad.l + (i / (points.length - 1)) * (w - pad.l - pad.r);
+  // X 轴按真实时间分布（方案一）：日 K 点按天拉开，当天分时点自然挤在末段，
+  // 避免「按点序均分」时同一天的几十个点把历史区间压扁
+  const t0 = new Date(points[0].ts).getTime();
+  const t1 = new Date(last_ts(points)).getTime();
+  const spanT = t1 - t0 || 1;
+  const xOf = (p: HistoryPoint) => {
+    const t = new Date(p.ts).getTime();
+    return pad.l + ((t - t0) / spanT) * (w - pad.l - pad.r);
+  };
+  const x = (i: number) => xOf(points[i]);
   const y = (p: number) => pad.t + (1 - (p - min) / span) * (h - pad.t - pad.b);
 
   const line = points.map((p, i) => `${i === 0 ? "M" : "L"}${x(i).toFixed(1)},${y(p.price).toFixed(1)}`).join(" ");
@@ -73,18 +99,27 @@ export function Sparkline({ symbols }: { symbols: { symbol: string; name: string
   const last = points[points.length - 1];
   const changePct = ((last.price - prices[0]) / prices[0]) * 100;
 
-  // 悬停点：指针位置 → 最近数据下标（viewBox 坐标换算，preserveAspectRatio=none 拉伸下仍准确）
+  // 悬停点：指针位置 → 时间上最近的数据点（viewBox 坐标换算，preserveAspectRatio=none 拉伸下仍准确）
   const pickIdx = (clientX: number): number | null => {
     const svg = svgRef.current;
     if (!svg) return null;
     const rect = svg.getBoundingClientRect();
     if (rect.width === 0) return null;
-    // x 按线性映射反解（宽度方向拉伸）
     const vx = ((clientX - rect.left) / rect.width) * w;
-    const t = Math.min(Math.max((vx - pad.l) / (w - pad.l - pad.r), 0), 1);
-    const idx = Math.round(t * (points.length - 1));
-    if (idx < 0 || idx > points.length - 1) return null;
-    return idx;
+    const t = t0 + ((vx - pad.l) / (w - pad.l - pad.r)) * spanT;
+    // 二分找时间上最近的点（points 按 ts 升序）
+    let lo = 0, hi = points.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (new Date(points[mid].ts).getTime() < t) lo = mid + 1;
+      else hi = mid;
+    }
+    const idx = lo;
+    if (idx <= 0) return 0;
+    if (idx >= points.length) return points.length - 1;
+    const a = new Date(points[idx - 1].ts).getTime();
+    const b = new Date(points[idx].ts).getTime();
+    return t - a <= b - t ? idx - 1 : idx;
   };
 
   const onPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
@@ -181,7 +216,7 @@ export function Sparkline({ symbols }: { symbols: { symbol: string; name: string
               }}
             >
               <div className="spark-tip-price">{hover.price.toFixed(2)}</div>
-              <div className="spark-tip-date">{hover.trade_date.slice(5).replace("-", "/")}</div>
+              <div className="spark-tip-date">{tipDate(hover.trade_date, hover.ts, last.trade_date)}</div>
             </div>
           )}
         </div>

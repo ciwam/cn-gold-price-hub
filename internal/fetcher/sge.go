@@ -91,6 +91,12 @@ func (f *SGEFetcher) fetchQuotations(ctx context.Context, now time.Time) (PriceP
 		return PricePoint{}, err
 	}
 	quoteTime := reconstructSGEQuoteTime(lastTime, cutoff)
+	// 夜盘时段 delaystr 是「合约日当前时刻」（如合约日 12-08 的 20:48），
+	// 重建出的「日盘 15:30 收盘价」时刻会在未来（现在才 12-07 20:48）。
+	// 未来时刻的报价对历史/走势都是错的：截到 now，价即夜盘当前价。
+	if quoteTime.After(now) {
+		quoteTime = now
+	}
 	return PricePoint{
 		Source: f.Name(), Symbol: "SGE.AU9999", PriceType: PriceTypeExchangeBase,
 		Price: price, Currency: "CNY", Unit: "g",
