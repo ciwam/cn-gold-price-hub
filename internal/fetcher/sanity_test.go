@@ -37,13 +37,13 @@ func TestValidateDeviationReject(t *testing.T) {
 	if err := v.Validate(basePoint(800, t1)); err != nil {
 		t.Fatalf("首笔应通过: %v", err)
 	}
-	// +3.2% 拒绝
-	if err := v.Validate(basePoint(800*1.032, t2)); err == nil {
-		t.Error("偏离 3.2% 应拒绝（阈值 3%）")
+	// +4.8% 拒绝（阈值 4.5%）
+	if err := v.Validate(basePoint(800*1.048, t2)); err == nil {
+		t.Error("偏离 4.8% 应拒绝（阈值 4.5%）")
 	}
-	// +2.9% 通过
-	if err := v.Validate(basePoint(800*1.029, t2)); err != nil {
-		t.Errorf("偏离 2.9%% 应通过: %v", err)
+	// +4% 通过（盘中正常波动，2026-12-07 实测曾达 4%）
+	if err := v.Validate(basePoint(800*1.04, t2)); err != nil {
+		t.Errorf("偏离 4%% 应通过: %v", err)
 	}
 }
 
@@ -56,8 +56,8 @@ func TestValidateOpenGrace(t *testing.T) {
 	if err := v.Validate(basePoint(800, day1)); err != nil {
 		t.Fatal(err)
 	}
-	// 隔夜大涨 4%，超过 3% 阈值但属于隔日首笔，豁免
-	if err := v.Validate(basePoint(800*1.04, day2)); err != nil {
+	// 隔夜大涨 6%，超过 4.5% 阈值但属于隔日首笔，豁免
+	if err := v.Validate(basePoint(800*1.06, day2)); err != nil {
 		t.Errorf("隔日首笔应豁免: %v", err)
 	}
 }
@@ -70,9 +70,9 @@ func TestValidateDailySanity(t *testing.T) {
 	if err := v.Validate(basePoint(830, t1)); err != nil {
 		t.Fatal(err)
 	}
-	// +4.5%：日更源 5% 阈值内通过，常规 3% 会拒
-	if err := v.Validate(basePoint(830*1.045, t2)); err != nil {
-		t.Errorf("日更源 +4.5%% 应通过: %v", err)
+	// +5%：日更源 6% 阈值内通过（常规 4.5% 会拒）
+	if err := v.Validate(basePoint(830*1.05, t2)); err != nil {
+		t.Errorf("日更源 +5%% 应通过: %v", err)
 	}
 }
 
@@ -93,7 +93,7 @@ func TestValidateFutureQuoteTime(t *testing.T) {
 }
 
 // 交易时段切换（trade_date 变化）：周五日盘收盘 → 周一夜盘开盘，真实跳空 +3.04%
-// 越过 3% 阈值，但属于新交易时段，应按放宽阈值（2×）通过。
+// 属新交易时段，应按放宽阈值（2×4.5%=9%）通过。
 func TestValidateSessionChangeAllowsGap(t *testing.T) {
 	v := NewValidator(DefaultSanity())
 	// 周五 15:30 日盘收盘（trade_date=12-04）
@@ -110,19 +110,19 @@ func TestValidateSessionChangeAllowsGap(t *testing.T) {
 		t.Fatalf("TradeDateOf(周五 20:00) 应为 2026-12-07，得到 %s", p.TradeDate)
 	}
 	if err := v.Validate(p); err != nil {
-		t.Errorf("夜盘开盘跳空 +3.04%% 应通过（时段切换放宽到 6%%）: %v", err)
+		t.Errorf("夜盘开盘跳空 +3.04%% 应通过（时段切换放宽到 9%%）: %v", err)
 	}
-	// 同 trade_date 盘中跳 4% 仍拒（放宽只用于时段切换）
-	p2 := basePoint(806.32*1.04, friNight.Add(10*time.Minute))
+	// 同 trade_date 盘中跳 5% 仍拒（放宽只用于时段切换）
+	p2 := basePoint(806.32*1.05, friNight.Add(10*time.Minute))
 	if err := v.Validate(p2); err == nil {
-		t.Error("同一时段盘中跳 4% 应拒绝")
+		t.Error("同一时段盘中跳 5% 应拒绝")
 	}
-	// 时段切换但跳 8%（超 2× 阈值）仍拒——解析错位级别的异常
+	// 时段切换但跳 10%（超 2× 阈值）仍拒——解析错位级别的异常
 	v2 := NewValidator(DefaultSanity())
 	if err := v2.Validate(basePoint(782.49, fri)); err != nil {
 		t.Fatal(err)
 	}
-	if err := v2.Validate(basePoint(782.49*1.08, friNight)); err == nil {
-		t.Error("时段切换跳 8% 应拒绝（超 2× 阈值）")
+	if err := v2.Validate(basePoint(782.49*1.10, friNight)); err == nil {
+		t.Error("时段切换跳 10% 应拒绝（超 2× 阈值）")
 	}
 }
