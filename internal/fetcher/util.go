@@ -42,7 +42,10 @@ func stripVarShell(s string) (string, error) {
 //   - 00:00 ≤ t < 03:00        → 当天（夜盘 T 日 20:00 开盘，凌晨尾段已属 T+1 交易日即当天）
 //   - 03:00 ≤ t < 09:00        → 前一交易日
 //   - 周五 20:00 后             → 下周一
-//   - 周六/周日                 → 下周一（周五夜盘归属）
+//   - 周六 00:00-03:00          → 下周一（周五夜盘尾段）
+//   - 周六/周日 白天与夜间      → 上一交易日（周五）：周末没有交易，日更源周末的
+//                                 「最后更新时间」对应的挂牌价实际生效于上周五
+//   - 工作日 20:00 后           → 次一交易日（夜盘归属）
 //   - 其余                      → 当天
 //
 // 注：法定节假日的修正由交易日历层（M3）在拿到日历后覆盖，本函数只处理周末与时段。
@@ -62,12 +65,14 @@ func TradeDateOf(t time.Time) string {
 	if hour < 9 {
 		return prevTradingDay(c).Format("2006-01-02")
 	}
-	// 周五 20:00 后、周六、周日 → 下周一（跳过周末）
+	// 周五 20:00 后 → 下周一（夜盘开盘）
 	if c.Weekday() == time.Friday && hour >= 20 {
 		return nextTradingDay(c).Format("2006-01-02")
 	}
+	// 周六/周日 09:00 后（白天与夜间）→ 上一交易日（周五）：
+	// 周末不开市，日更源周末显示的「最后更新时间」对应的仍是周五挂牌价
 	if c.Weekday() == time.Saturday || c.Weekday() == time.Sunday {
-		return nextTradingDay(c).Format("2006-01-02")
+		return prevTradingDay(c).Format("2006-01-02")
 	}
 	// 工作日 20:00 后夜盘 → 次一交易日（如周四夜盘归周五）
 	if hour >= 20 {
