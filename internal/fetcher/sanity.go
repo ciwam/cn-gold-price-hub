@@ -15,15 +15,17 @@ type SanityParams struct {
 	SessionFactor float64 // 交易时段切换（trade_date 变化）时的阈值放大倍数（默认 2）
 }
 
-// DefaultSanity 常规源参数：区间 (100, 5000)，偏离 3%。
+// DefaultSanity 常规源参数：区间 (100, 5000)，偏离 4.5%。
+// 实时阈值需容纳 SGE 现货盘中正常波动（2026-12-07 实测 3%~4% 的正常 tick 被旧值 3% 误拒）；
+// 解析错位级别的异常（抓到别品种的价）通常偏离 >10%，4.5% 仍能拦住。
 func DefaultSanity() SanityParams {
-	return SanityParams{MinPrice: 100, MaxPrice: 5000, DeviationPct: 0.03, OpenGrace: true, SessionFactor: 2}
+	return SanityParams{MinPrice: 100, MaxPrice: 5000, DeviationPct: 0.045, OpenGrace: true, SessionFactor: 2}
 }
 
-// DailySanity 日更源放宽参数：偏离 5%。
+// DailySanity 日更源放宽参数：偏离 6%。
 func DailySanity() SanityParams {
 	p := DefaultSanity()
-	p.DeviationPct = 0.05
+	p.DeviationPct = 0.06
 	return p
 }
 
