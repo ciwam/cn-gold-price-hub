@@ -66,3 +66,34 @@ func TestStaleDetector(t *testing.T) {
 		t.Error("时间戳推进应重置计数")
 	}
 }
+
+// 周五夜盘遇次周一节假日：夜盘归属下一交易日（下周一），节假日则不设夜盘。
+// 2027-04-02 周五（交易日）→ 04-05 周一清明节；2027-04-30 周五 → 05-03 劳动节。
+func TestIsMarketOpenFridayBeforeHoliday(t *testing.T) {
+	c := &Calendar{Holidays: map[string]string{
+		"2027-04-05": "清明节",
+		"2027-05-03": "劳动节",
+		"2027-05-04": "劳动节",
+		"2027-05-05": "劳动节",
+		"2027-10-01": "国庆节",
+	}}
+	cases := []struct {
+		in   string
+		want bool
+		desc string
+	}{
+		{"2027-04-02 21:00", false, "清明节前周五夜盘休市"},
+		{"2027-04-03 01:00", false, "周六凌晨（周五夜盘尾段）遇节假日休市"},
+		{"2027-04-30 21:00", false, "劳动节前周五夜盘休市"},
+		{"2027-05-01 01:00", false, "周六凌晨遇劳动节休市"},
+		{"2027-04-09 21:00", true, "普通周五夜盘开市"},
+		{"2027-04-10 01:00", true, "普通周六凌晨（周五夜盘尾段）开市"},
+		{"2027-10-01 21:00", false, "国庆当天（周五）夜盘休市"},
+	}
+	for _, tc := range cases {
+		got := c.IsMarketOpen(cst(t, tc.in))
+		if got != tc.want {
+			t.Errorf("IsMarketOpen(%s) = %v, want %v — %s", tc.in, got, tc.want, tc.desc)
+		}
+	}
+}

@@ -5,24 +5,24 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-# 按实际部署路径修改（tar.gz 解压目录）
-WorkingDirectory=/opt/gold-price-hub
-ExecStart=/opt/gold-price-hub/gold-price-hub
+# 与 deploy/dev.sh 的远程部署一致（REMOTE_DIR/REMOTE_PORT）
+WorkingDirectory=/opt/cn-gold-price-hub
+ExecStart=/opt/cn-gold-price-hub/gold-price-hub -config config.yaml -addr :28090 -data-dir data -log-dir logs
 Restart=always
 RestartSec=5
-# 优雅退出：SIGTERM → 停 ticker → flush JSONL → DB.Close()（方案 §七）
+# 优雅退出：SIGTERM → 停 ticker → flush JSONL → DB.Close()
 KillSignal=SIGTERM
 TimeoutStopSec=15
 
-# 硬化：只读系统目录 + 私有 tmp + 非特权用户
-User=goldprice
-Group=goldprice
+# 硬化：只读系统目录 + 私有 tmp + 实际运行用户（qing，data/logs 属主）
+User=qing
+Group=qing
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
 # data/ 与 logs/ 需要写权限
-ReadWritePaths=/opt/gold-price-hub/data /opt/gold-price-hub/logs
+ReadWritePaths=/opt/cn-gold-price-hub/data /opt/cn-gold-price-hub/logs
 
 [Install]
 WantedBy=multi-user.target

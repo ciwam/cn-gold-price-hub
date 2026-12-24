@@ -166,7 +166,9 @@ func handleHistory(deps Dependencies) http.HandlerFunc {
 				return
 			}
 		}
-		points, err := deps.DB.History(symbol, days)
+		// cutoff 按 CST 计算传入（SQLite date('now') 是 UTC，CST 早晨差一天）
+		cutoff := time.Now().In(calendar.Cst).AddDate(0, 0, -days).Format("2006-01-02")
+		points, err := deps.DB.History(symbol, days, cutoff)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "internal", err.Error())
 			return

@@ -7,3 +7,4 @@
 /internal/webui/dist/
 node_modules/
 web/dist/
+deploy/host.local.sh

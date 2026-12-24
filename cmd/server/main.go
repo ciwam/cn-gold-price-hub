@@ -65,20 +65,12 @@ func buildRegistry(cfg *config.Config) map[string]fetcher.Fetcher {
 		"brand":         fetcher.NewBrandFetcher(brandClient),
 		"huangjinjiage": fetcher.NewHJJJFetcher(defaultClient),
 		"jd":            fetcher.NewJDFetcher(defaultClient),
-		// 降级链（方案 §四 钉死，按品种分链）：
-		//   SGE 现货 新浪 → SGE 官网 → 东财（upstreams.eastmoney 启用时）
-		//   国际盘 新浪 → 腾讯
+		// 降级链（按品种分链）：国际盘 新浪 → 腾讯。
+		// SGE 现货已是双源模型（sina 实时 + sge 官网独立 tick 交叉），
+		// 东财备源从境外不可达且从未实测，不启用（原 sge-spot 死代码已删）。
 		"sina": sina,
 		"sge":  sge,
 		"intl": fetcher.NewChainFetcher("intl", sina, fetcher.NewTencentFetcher(tencentClient)),
-	}
-	if cfg.Upstreams.Eastmoney {
-		emClient := fetcher.NewHTTPClient(fetcher.DecorateOptions{
-			Timeout: 5 * time.Second, HostLimit: 1.0 / 10.0, HostBurst: 1,
-			Headers: map[string]string{"Referer": "https://quote.eastmoney.com/"},
-		})
-		registry["sge-spot"] = fetcher.NewChainFetcher("sge-spot", sina, sge,
-			fetcher.NewEastmoneyFetcher(emClient))
 	}
 	return registry
 }
@@ -149,7 +141,7 @@ func run(args []string) error {
 	go (&ops.Archiver{LogDir: cfg.LogDir, KeepDays: 90}).Run(opsCtx)
 	go (&ops.Backup{
 		DBPath: filepath.Join(cfg.DataDir, "gold.db"),
-		Dir:    filepath.Join(cfg.DataDir, "backups"), KeepDays: 30,
+		Dir:    filepath.Join(cfg.DataDir, "backups"), KeepDays: 30, HistoryKeepDays: 400,
 	}).Run(opsCtx)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

@@ -75,12 +75,12 @@ func (s *Scheduler) Start(ctx context.Context) {
 	// 日 K 增量回填（每日 16:30，tickSGEHistory 内部判断时刻）
 	go s.runTicker(ctx, "sge-history-tick", time.Minute, s.tickSGEHistory)
 	// 启动时近 7 天无日 K（新库/被清理）→ 自动回填 365 天，避免走势图长期空白
-	go s.bootstrapHistory(ctx)
-	// 启动时立即跑一轮实时抓取（不等第一个 tick）
-	go s.tickRealtime(ctx)
-	go s.tickBrand(ctx)
+	go s.safeTick("bootstrap-history", ctx, s.bootstrapHistory)
+	// 启动时立即跑一轮实时/日更抓取（不等第一个 tick；同样 panic 兜底）
+	go s.safeTick("startup-realtime", ctx, s.tickRealtime)
+	go s.safeTick("startup-brand", ctx, s.tickBrand)
 	// 启动时立即跑一轮日更抓取（银行金条/品牌零售/SHAU 周末也能拿到最近数据）
-	go s.tickDaily(ctx, true)
+	go s.safeTick("startup-daily", ctx, func(c context.Context) { s.tickDaily(c, true) })
 }
 
 // bootstrapHistory 启动自检：price_history 近 7 天无 SGE 日 K 则全量回填（幂等，仅启动时跑一次）。
@@ -176,7 +176,16 @@ func (s *Scheduler) fetchAndStoreErr(ctx context.Context, name string, symbols [
 			log.Printf("[scheduler] %s history 追加失败: %v", name, err)
 		}
 	}
-	s.cache.Set(pointMap(valid), s.sourcePeriod(name))
+	// 缓存周期按 symbol 分档：同一源（sge）可同时出实时品种（AU9999, 5s）
+	// 与日更品种（SHAU, 30min），按源给周期会让 SHAU 15 秒后就标「滞后」
+	period := s.sourcePeriod(name)
+	for _, p := range valid {
+		if p.Symbol == "SGE.SHAU" {
+			period = s.cfg.Poll.Brand
+			break
+		}
+	}
+	s.cache.Set(pointMap(valid), period)
 	if err := s.st.MarkSuccess(name); err != nil {
 		log.Printf("[scheduler] %s health 落库失败: %v", name, err)
 	}
@@ -187,6 +196,7 @@ func (s *Scheduler) fetchAndStoreErr(ctx context.Context, name string, symbols [
 }
 
 // sourcePeriod 源的抓取周期（缓存 stale = 3×周期 按源计算）。
+// 日更源必须给日更级周期：落到 5s/60s 档会让日更数据 3 分钟后就常驻「滞后」标记。
 func (s *Scheduler) sourcePeriod(name string) time.Duration {
 	switch name {
 	case "sina", "sge":
@@ -195,8 +205,8 @@ func (s *Scheduler) sourcePeriod(name string) time.Duration {
 		return s.cfg.Poll.Intl
 	case "icbc", "jd":
 		return s.cfg.Poll.ICBC
-	case "brand":
-		return s.cfg.Poll.Brand
+	case "brand", "jijinhao", "huangjinjiage":
+		return s.cfg.Poll.Brand // 30min：日更档统一周期（stale=90min 覆盖日内更新间隔）
 	default:
 		return s.cfg.Poll.Intl
 	}
@@ -338,9 +348,13 @@ func (s *Scheduler) tickDaily(ctx context.Context, force ...bool) {
 		if startup {
 			slot = "startup"
 		} else {
+			// 窗口匹配：HH:MM 起 5 分钟内都算该时段到期（原精确匹配在
+			// ticker 丢拍/上一任务拖长时静默丢槽）。幂等键按原时刻 slot，
+			// 成功才写 → 窗口内每分钟失败自动重试。
 			due := false
 			for _, tt := range task.times {
-				if hm == tt {
+				if hm >= tt && hm < addMinutes(tt, 5) {
+					slot = tt
 					due = true
 					break
 				}
@@ -357,8 +371,7 @@ func (s *Scheduler) tickDaily(ctx context.Context, force ...bool) {
 		}
 		log.Printf("[scheduler] 日更任务 %s @%s 启动", key, slot)
 		if err := s.fetchAndStoreErr(ctx, task.source, task.symbols); err != nil {
-			// 失败不写幂等键：同分钟 ticker 不重跑（key 含 slot），但下个时段槽位
-			// 或下次启动 startup 补跑仍会执行；告警由 fetchAndStore 内部发出
+			// 失败不写幂等键：窗口内下分钟 tick 自动重试；告警由 fetchAndStore 发出
 			log.Printf("[scheduler] 日更任务 %s @%s 失败: %v", key, slot, err)
 			continue
 		}
@@ -366,6 +379,18 @@ func (s *Scheduler) tickDaily(ctx context.Context, force ...bool) {
 		s.lastRunDaily[key+"_slot_"+slot] = today
 		s.mu.Unlock()
 	}
+}
+
+// addMinutes "HH:MM" + n 分钟 → "HH:MM"（仅用于小时内的窗口边界）。
+func addMinutes(hm string, n int) string {
+	var h, m int
+	fmt.Sscanf(hm, "%d:%d", &h, &m)
+	m += n
+	if m >= 60 {
+		m -= 60
+		h++
+	}
+	return fmt.Sprintf("%02d:%02d", h, m)
 }
 
 // ---- 告警 ----

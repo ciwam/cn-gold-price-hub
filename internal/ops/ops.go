@@ -8,7 +8,6 @@ import (
 	"compress/gzip"
 	"context"
 	"database/sql"
-	"fmt"
 	"io"
 	"log"
 	"os"
@@ -41,49 +40,59 @@ func (a *Archiver) Run(ctx context.Context) {
 	}
 }
 
-// RunOnce 到达 00:05（且今日未归档）时压缩前一日日志并清理过期档。
+// RunOnce 追赶式归档：任一「昨日及更早的裸日志」存在且其自然日已过
+// （CST 已到次日 00:05 后）即压缩归档——停机跨过零点后恢复的第一个
+// tick 自动补上欠账，不再依赖「恰好停在 00:05-00:59 窗口」。
 func (a *Archiver) RunOnce(now time.Time) {
 	cst := time.FixedZone("CST", 8*3600)
 	n := now.In(cst)
-	marker := filepath.Join(a.LogDir, fmt.Sprintf(".archived-%s", n.Format("2006-01-02")))
-	if n.Hour() != 0 || n.Minute() < 5 {
+	// 00:00-00:05 缓冲：午夜后 logger 可能还持有昨日文件（极小窗口），
+	// 等到 00:05 再归档与原窗口语义一致
+	if n.Hour() == 0 && n.Minute() < 5 {
 		return
 	}
-	if _, err := os.Stat(marker); err == nil {
-		return // 今日已归档
-	}
-	yesterday := n.AddDate(0, 0, -1).Format("20060102")
-	if err := a.gzipYesterday(yesterday); err != nil {
-		log.Printf("[ops] 日志归档失败: %v", err)
+	entries, err := os.ReadDir(a.LogDir)
+	if err != nil {
 		return
 	}
-	if err := os.WriteFile(marker, []byte(n.Format(time.RFC3339)), 0o644); err != nil {
-		log.Printf("[ops] 归档标记写入失败: %v", err)
-	}
-	a.pruneOldArchives(n)
-}
-
-// gzipYesterday 把前一日 app-*.log 与 prices-*.jsonl 压缩为 .gz（原文件删除）。
-func (a *Archiver) gzipYesterday(day string) error {
-	patterns := []string{"app-" + day + ".log", "prices-" + day + ".jsonl"}
+	today := n.Format("20060102")
 	var archived []string
-	for _, p := range patterns {
-		src := filepath.Join(a.LogDir, p)
-		if _, err := os.Stat(src); err != nil {
-			continue // 当日无日志（如未启动）不算失败
+	for _, e := range entries {
+		name := e.Name()
+		day := ""
+		if strings.HasPrefix(name, "app-") && strings.HasSuffix(name, ".log") {
+			day = strings.TrimSuffix(strings.TrimPrefix(name, "app-"), ".log")
+		} else if strings.HasPrefix(name, "prices-") && strings.HasSuffix(name, ".jsonl") {
+			day = strings.TrimSuffix(strings.TrimPrefix(name, "prices-"), ".jsonl")
 		}
+		// 只归档「完整过去的自然日」；日期段须全数字（防异常文件名误归档）
+		if len(day) != 8 || !isAllDigits(day) || day >= today {
+			continue
+		}
+		src := filepath.Join(a.LogDir, name)
 		if err := gzipFile(src, src+".gz"); err != nil {
-			return err
+			log.Printf("[ops] 日志归档失败 %s: %v", name, err)
+			continue
 		}
 		if err := os.Remove(src); err != nil {
-			return err
+			log.Printf("[ops] 归档源删除失败 %s: %v", name, err)
+			continue
 		}
-		archived = append(archived, p+".gz")
+		archived = append(archived, name+".gz")
 	}
 	if len(archived) > 0 {
 		log.Printf("[ops] 日志已归档: %s", strings.Join(archived, ", "))
+		a.pruneOldArchives(n)
 	}
-	return nil
+}
+
+func isAllDigits(s string) bool {
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func gzipFile(src, dst string) error {
@@ -191,6 +200,9 @@ type Backup struct {
 	DBPath   string // data/gold.db
 	Dir      string // data/backups
 	KeepDays int
+	// HistoryKeepDays price_history 保留天数：超过则每日删除（先备份后删除）。
+	// 分钟级快照无限增长约 4700 行/交易日；400 天覆盖 /api/history 的 365 天上限。
+	HistoryKeepDays int
 }
 
 // Run 阻塞运行备份循环：启动时先备份一次，之后每日 00:10 检查执行。
@@ -208,11 +220,13 @@ func (b *Backup) Run(ctx context.Context) {
 	}
 }
 
-// RunOnce 到达每日 00:10（且今日未备份）时执行快照并清理过期备份。
+// RunOnce 追赶式备份：CST 00:10 后，今日快照不存在即执行（天然幂等）。
+// 停机跨过零点后恢复的第一个 tick 自动补上今日备份；VACUUM INTO 在 WAL
+// 下只取读锁，不阻塞业务写入。
 func (b *Backup) RunOnce(now time.Time) {
 	cst := time.FixedZone("CST", 8*3600)
 	n := now.In(cst)
-	if n.Hour() != 0 || n.Minute() < 10 {
+	if n.Hour() == 0 && n.Minute() < 10 {
 		return
 	}
 	day := n.Format("20060102")
@@ -226,6 +240,32 @@ func (b *Backup) RunOnce(now time.Time) {
 	}
 	log.Printf("[ops] SQLite 已备份: %s", dst)
 	b.pruneOld(n)
+	b.pruneHistory()
+}
+
+// pruneHistory 删除超保留期的 price_history 行（按 trade_date，CST 口径）。
+// DELETE 不缩小文件——空间在后续 VACUUM INTO 备份的自然复用中逐步回收，
+// 不在业务时段做全量 VACUUM（会独占写锁阻塞 intl 每分钟写入）。
+func (b *Backup) pruneHistory() {
+	if b.HistoryKeepDays <= 0 {
+		return
+	}
+	cutoff := time.Now().In(time.FixedZone("CST", 8*3600)).AddDate(0, 0, -b.HistoryKeepDays).Format("2006-01-02")
+	db, err := sql.Open("sqlite", "file:"+b.DBPath+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		log.Printf("[ops] history 清理打开库失败: %v", err)
+		return
+	}
+	defer db.Close()
+	res, err := db.Exec(`DELETE FROM price_history WHERE trade_date < ? AND trade_date NOT IN
+		(SELECT DISTINCT trade_date FROM price_history WHERE ts LIKE '%T15:30%')`, cutoff)
+	if err != nil {
+		log.Printf("[ops] history 清理失败: %v", err)
+		return
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		log.Printf("[ops] price_history 清理 %d 行（保留 %d 天）", n, b.HistoryKeepDays)
+	}
 }
 
 // pruneOld 删除超过 keepDays 的旧备份。

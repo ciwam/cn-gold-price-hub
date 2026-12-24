@@ -10,7 +10,16 @@ export SSHPASS=<远程服务器密码>
 流程：清理缓存 → 本地构建打包 → 上传远程（tmp 原子切换，旧版保留 3 份）→
 优雅重启 → 健康检查（/api/health）→ 清理缓存。
 
-远程：`qing@10.66.66.1:22`，目录 `/opt/cn-gold-price-hub`，服务监听
+远程主机配置在本地未跟踪文件 `deploy/host.local.sh`（不入库，防公网仓库
+泄露 IP/用户/端口；历史提交中的 IP 建议更换服务器或重写历史后轮换）：
+
+```bash
+# deploy/host.local.sh
+SSH_HOST="qing@<服务器IP>"
+SSH_PORT=<SSH端口>
+```
+
+目录 `/opt/cn-gold-price-hub`，服务监听
 `28090`（对外经 nginx 反代 `23039` → `127.0.0.1:28090`，反代挂 X-Forwarded-For）。
 
 其它远程操作：
@@ -22,8 +31,8 @@ export SSHPASS=<远程服务器密码>
 查看远程日志/状态可手动 ssh：
 
 ```bash
-ssh -p 22 qing@10.66.66.1 "tail -50 /opt/cn-gold-price-hub/logs/server.log"
-ssh -p 22 qing@10.66.66.1 "curl -s http://localhost:28090/api/health"
+ssh -p <SSH端口> <user>@<服务器IP> "tail -50 /opt/cn-gold-price-hub/logs/server.log"
+ssh -p <SSH端口> <user>@<服务器IP> "curl -s http://localhost:28090/api/health"
 ```
 
 ## 1. 仅构建

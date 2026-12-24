@@ -40,10 +40,28 @@ func (s *Store) AllPrices() ([]PriceRow, error) {
 }
 
 // History 查询某 symbol 最近 days 天的历史（升序），供 /api/prices/history。
-func (s *Store) History(symbol string, days int) ([]HistoryPoint, error) {
-	rows, err := s.db.Query(`SELECT trade_date, ts, price FROM price_history
-		WHERE symbol = ? AND trade_date >= date('now', ? || ' days')
-		ORDER BY ts ASC`, symbol, fmt.Sprintf("-%d", days))
+// 降采样：365 天按 trade_date 取每日末值（日 K 视图）；7/30 天按 5 分钟时间桶
+// 取桶内末值（分时快照混流时限制点数，避免 19 万行 10MB 响应拖垮前端）。
+// cutoff 由调用方按 CST 计算传入——SQLite date('now') 是 UTC，CST 早晨差一天。
+func (s *Store) History(symbol string, days int, cutoff string) ([]HistoryPoint, error) {
+	var rows *sql.Rows
+	var err error
+	if days >= 365 {
+		rows, err = s.db.Query(`SELECT trade_date, MAX(ts), price FROM (
+				SELECT trade_date, ts, price, ROW_NUMBER() OVER (
+					PARTITION BY trade_date ORDER BY ts DESC, source DESC) AS rn
+				FROM price_history WHERE symbol = ? AND trade_date >= ?
+			) WHERE rn = 1 GROUP BY trade_date ORDER BY trade_date ASC`, symbol, cutoff)
+	} else {
+		// 5 分钟桶（300s）：桶序号 = strftime('%s', ts)/300，取桶内 MAX(ts) 行
+		rows, err = s.db.Query(`SELECT trade_date, ts, price FROM price_history
+			WHERE symbol = ? AND trade_date >= ? AND ts = (
+				SELECT MAX(ts) FROM price_history p2
+				WHERE p2.symbol = price_history.symbol
+				  AND (CAST(strftime('%s', p2.ts) AS INTEGER) / 300) =
+				      (CAST(strftime('%s', price_history.ts) AS INTEGER) / 300))
+			ORDER BY ts ASC`, symbol, cutoff)
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -31,12 +31,6 @@ type RecycleEstimate struct {
 	Brand [2]float64 `yaml:"brand"`
 }
 
-// Upstreams 备用源开关（降级链，方案 §四）。
-type Upstreams struct {
-	// Eastmoney 东财备用源（境内实测可达时启用；默认关，海外网络不可达）
-	Eastmoney bool `yaml:"eastmoney"`
-}
-
 type Config struct {
 	Server          Server          `yaml:"server"`
 	DataDir         string          `yaml:"data_dir"`
@@ -45,7 +39,6 @@ type Config struct {
 	FrontendPoll    time.Duration   `yaml:"frontend_poll"`
 	Alerts          Alerts          `yaml:"alerts"`
 	RecycleEstimate RecycleEstimate `yaml:"recycle_estimate"`
-	Upstreams       Upstreams       `yaml:"upstreams"`
 	HolidaysPath    string          `yaml:"-"` // -holidays 命令行参数
 }
 
@@ -103,6 +96,20 @@ func Load(args []string) (*Config, error) {
 		cfg.LogDir = *logDir
 	}
 	cfg.HolidaysPath = *holidays
+
+	// 运行时校验：非正周期会让 time.NewTicker panic 杀死进程（nohup 无守护），
+	// 必须启动时 fail-fast
+	for name, d := range map[string]time.Duration{
+		"poll.sge":      cfg.Poll.SGE,
+		"poll.intl":     cfg.Poll.Intl,
+		"poll.icbc":     cfg.Poll.ICBC,
+		"poll.brand":    cfg.Poll.Brand,
+		"frontend_poll": cfg.FrontendPoll,
+	} {
+		if d <= 0 {
+			return nil, fmt.Errorf("配置校验失败: %s 必须 > 0，当前为 %v", name, d)
+		}
+	}
 	return &cfg, nil
 }
 

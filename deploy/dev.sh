@@ -99,10 +99,12 @@ cmd_run_bg() {
   echo "    PID $(cat "${PID_FILE}") 已启动"
   echo "    查看日志: tail -f ${BG_LOG}"
   echo "    停止:     ./dev.sh stop"
-  do_clean
+  # 只清构建缓存，不清 data/logs——服务正持有这些文件（清掉会破坏 SQLite WAL）
+  go clean -cache -testcache 2>/dev/null || true
+  rm -rf "${DIST_DIR}" "${BIN_NAME}" "${BIN_NAME}.exe"
   trap - EXIT
   echo
-  bold "服务运行中（缓存已清理；PID: $(cat "${PID_FILE}")）"
+  bold "服务运行中（PID: $(cat "${PID_FILE}")）"
 }
 
 cmd_stop() {
@@ -149,9 +151,21 @@ cmd_build() {
 
 # ---- 远程部署（deploy 命令）----
 
-# 远程服务器（参考项目 deploy.sh 惯例；密码用 SSHPASS 环境变量）
-SSH_HOST="qing@10.66.66.1"
-SSH_PORT="22"
+# 远程服务器信息从本地未跟踪文件读取（deploy/host.local.sh），
+# 不入库——公网仓库暴露 IP+用户名+端口组合等于给 SSH 爆破指路。
+# 文件格式：
+#   SSH_HOST="qing@<服务器IP>"
+#   SSH_PORT=<SSH端口>
+if [ -f "${DEPLOY_DIR}/host.local.sh" ]; then
+  # shellcheck disable=SC1091
+  source "${DEPLOY_DIR}/host.local.sh"
+fi
+SSH_HOST="${SSH_HOST:-}"
+SSH_PORT="${SSH_PORT:-22}"
+if [ -z "${SSH_HOST}" ]; then
+  echo ">>> 缺少远程主机配置：请创建 ${DEPLOY_DIR}/host.local.sh 并设置 SSH_HOST（参见 deploy/README.md）" >&2
+  SSH_HOST="unset@localhost" # 保证 usage/非远程命令仍可运行
+fi
 REMOTE_DIR="/opt/cn-gold-price-hub"
 REMOTE_BIN="${BIN_NAME}"
 # 服务监听 28090；对外经 nginx 反代 23039 → 127.0.0.1:28090（挂 X-Forwarded-For）

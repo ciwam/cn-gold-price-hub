@@ -67,15 +67,10 @@ func (c *Calendar) IsMarketOpen(now time.Time) bool {
 	h, m := cst.Hour(), cst.Minute()
 	minutesOfDay := h*60 + m
 
-	// 周末：周六全天休市（周五夜盘 20:00-24:00 已在上面 Friday 分支处理）
-	// 夜盘尾段 00:00-02:30：属于前一自然日夜盘延续，
-	//   开市条件 = 前一自然日（周五→周六）是交易日且非节假日
+	// 夜盘尾段 00:00-02:30：属于前一自然日夜盘延续，同一「连续性」判定。
 	if minutesOfDay < 150 { // < 02:30
 		prev := cst.AddDate(0, 0, -1)
-		if c.IsTradingDay(prev) && !c.IsHoliday(cst) {
-			return true
-		}
-		return false
+		return c.IsTradingDay(prev) && !c.IsHoliday(cst) && c.nightSessionContinues(prev)
 	}
 	// 当天不是交易日则日盘不开
 	if !c.IsTradingDay(cst) {
@@ -85,18 +80,30 @@ func (c *Calendar) IsMarketOpen(now time.Time) bool {
 	if minutesOfDay >= 9*60 && minutesOfDay < 15*60+30 {
 		return true
 	}
-	// 夜盘 20:00-24:00（要求次日为交易日；周五夜盘延伸到周六凌晨 02:30，
-	// 由上面 <02:30 分支用 IsTradingDay(周五) 处理）
-	wd := cst.Weekday()
-	if wd == time.Friday {
-		return minutesOfDay >= 20*60
-	}
+	// 夜盘 20:00-24:00：夜盘连续延伸到「下一交易日的凌晨」，中间只允许隔周末；
+	// 若今天与下一交易日之间隔着节假日（如节前周五→下周二），今晚不设夜盘。
 	if minutesOfDay >= 20*60 {
-		// 夜盘要求次日为交易日：节假日前夜（如国庆前 9-30 晚）实际休市
-		return c.IsTradingDay(cst.AddDate(0, 0, 1))
+		return c.nightSessionContinues(cst)
 	}
 	return false
 }
+
+// nightSessionContinues 今晚夜盘能否连续延伸到下一交易日：
+// 从今天起逐日往后看，周末可跨（周五夜盘跨周六日），遇节假日即中断；
+// 抵达的第一个非周末日必须是交易日（非节假日）。
+func (c *Calendar) nightSessionContinues(today time.Time) bool {
+	n := today.In(Cst).AddDate(0, 0, 1)
+	for i := 0; i < 14; i++ {
+		wd := n.Weekday()
+		if wd == time.Saturday || wd == time.Sunday {
+			n = n.AddDate(0, 0, 1)
+			continue
+		}
+		return c.IsTradingDay(n)
+	}
+	return false
+}
+
 
 // StaleDetector 收盘兜底：交易时段内连续 10 分钟价格与时间戳均未推进 → 判定收盘。
 type StaleDetector struct {
