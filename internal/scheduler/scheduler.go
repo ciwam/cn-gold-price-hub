@@ -170,33 +170,67 @@ func (s *Scheduler) fetchAndStoreErr(ctx context.Context, name string, symbols [
 		s.markFail(name, err)
 		return err
 	}
-	// 实时档品种追加 history 快照
-	if s.isRealtime(name) {
+	// 实时档品种追加 history 快照；
+	// 节假日（非周末）不追加——日更源节假日抓到的节前旧价会以假日 trade_date
+	// 写入 history 形成幽灵交易日分区（TradeDateOf 只跳周末不跳节假日）
+	if s.isRealtime(name) && s.cal.IsTradingDay(time.Now()) {
 		if err := s.st.AppendHistory(valid); err != nil {
 			log.Printf("[scheduler] %s history 追加失败: %v", name, err)
 		}
 	}
-	// 缓存周期按 symbol 分档：同一源（sge）可同时出实时品种（AU9999, 5s）
-	// 与日更品种（SHAU, 30min），按源给周期会让 SHAU 15 秒后就标「滞后」
-	period := s.sourcePeriod(name)
-	for _, p := range valid {
-		if p.Symbol == "SGE.SHAU" {
-			period = s.cfg.Poll.Brand
-			break
+	// 缓存周期按 symbol 分档：period 应反映「该数据的更新节奏」而非抓取 tick——
+	//   实时品种（AU9999）：源 tick 周期（5s）
+	//   日更品种（银行金条/品牌零售/SHAU）：24h（stale=72h，与前端 26h 滞后阈值匹配；
+	//     用 30min 档会让日更数据每天 22 小时常驻「可能滞后」灰显）
+	// 同一源混合返回时（sge: AU9999+SHAU）需拆分：cache.Set 按整体 period 写入，
+	// 因此对混合情形按品种逐个 Set。
+	bySymbol := pointMap(valid)
+	if name == "sge" || name == "jijinhao" || name == "huangjinjiage" {
+		mixed := false
+		for _, p := range valid {
+			if dailySymbols[p.Symbol] {
+				mixed = true
+				break
+			}
+		}
+		if mixed {
+			for sym, pt := range bySymbol {
+				if dailySymbols[sym] {
+					s.cache.Set(map[string]fetcher.PricePoint{sym: pt}, dailyPeriod)
+				} else {
+					s.cache.Set(map[string]fetcher.PricePoint{sym: pt}, s.sourcePeriod(name))
+				}
+			}
+			s.markSuccess(name)
+			return nil
 		}
 	}
-	s.cache.Set(pointMap(valid), period)
+	s.cache.Set(bySymbol, s.sourcePeriod(name))
+	s.markSuccess(name)
+	return nil
+}
+
+// dailyPeriod 日更数据的缓存周期：24h（stale = 3×24h = 72h）。
+const dailyPeriod = 24 * time.Hour
+
+// dailySymbols 日更口径品种集合（数据每日更新 1-3 次，无日内实时性）。
+var dailySymbols = map[string]bool{
+	"SGE.SHAU": true,
+}
+
+func (s *Scheduler) markSuccess(name string) {
 	if err := s.st.MarkSuccess(name); err != nil {
 		log.Printf("[scheduler] %s health 落库失败: %v", name, err)
 	}
 	s.mu.Lock()
 	s.lastFetchOK[name] = time.Now()
 	s.mu.Unlock()
-	return nil
 }
 
 // sourcePeriod 源的抓取周期（缓存 stale = 3×周期 按源计算）。
-// 日更源必须给日更级周期：落到 5s/60s 档会让日更数据 3 分钟后就常驻「滞后」标记。
+// 日更源必须给日更级周期：落到 5s/60s 档会让日更数据几分钟后就常驻「滞后」标记。
+// 注意：jijinhao/huangjinjiage 的数据更新节奏是日更（缓存 period 在 fetchAndStore
+// 按 dailySymbols 拆分处理），此处 30min 仅是兜底档。
 func (s *Scheduler) sourcePeriod(name string) time.Duration {
 	switch name {
 	case "sina", "sge":
@@ -206,7 +240,7 @@ func (s *Scheduler) sourcePeriod(name string) time.Duration {
 	case "icbc", "jd":
 		return s.cfg.Poll.ICBC
 	case "brand", "jijinhao", "huangjinjiage":
-		return s.cfg.Poll.Brand // 30min：日更档统一周期（stale=90min 覆盖日内更新间隔）
+		return s.cfg.Poll.Brand
 	default:
 		return s.cfg.Poll.Intl
 	}

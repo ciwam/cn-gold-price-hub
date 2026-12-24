@@ -41,27 +41,22 @@ func (s *Store) AllPrices() ([]PriceRow, error) {
 
 // History 查询某 symbol 最近 days 天的历史（升序），供 /api/prices/history。
 // 降采样：365 天按 trade_date 取每日末值（日 K 视图）；7/30 天按 5 分钟时间桶
-// 取桶内末值（分时快照混流时限制点数，避免 19 万行 10MB 响应拖垮前端）。
+// 取桶内末值（分时快照混流时限制点数）。
+// 两支均为单趟窗口函数——不可改写为相关子查询：p2 仅按 symbol 关联时是
+// O(外层×全表)，15 万行下分钟级到小时级（第 3 轮审查实证）。
 // cutoff 由调用方按 CST 计算传入——SQLite date('now') 是 UTC，CST 早晨差一天。
 func (s *Store) History(symbol string, days int, cutoff string) ([]HistoryPoint, error) {
-	var rows *sql.Rows
-	var err error
+	var partition string
 	if days >= 365 {
-		rows, err = s.db.Query(`SELECT trade_date, MAX(ts), price FROM (
-				SELECT trade_date, ts, price, ROW_NUMBER() OVER (
-					PARTITION BY trade_date ORDER BY ts DESC, source DESC) AS rn
-				FROM price_history WHERE symbol = ? AND trade_date >= ?
-			) WHERE rn = 1 GROUP BY trade_date ORDER BY trade_date ASC`, symbol, cutoff)
+		partition = "trade_date"
 	} else {
-		// 5 分钟桶（300s）：桶序号 = strftime('%s', ts)/300，取桶内 MAX(ts) 行
-		rows, err = s.db.Query(`SELECT trade_date, ts, price FROM price_history
-			WHERE symbol = ? AND trade_date >= ? AND ts = (
-				SELECT MAX(ts) FROM price_history p2
-				WHERE p2.symbol = price_history.symbol
-				  AND (CAST(strftime('%s', p2.ts) AS INTEGER) / 300) =
-				      (CAST(strftime('%s', price_history.ts) AS INTEGER) / 300))
-			ORDER BY ts ASC`, symbol, cutoff)
+		partition = "(CAST(strftime('%s', ts) AS INTEGER) / 300)"
 	}
+	rows, err := s.db.Query(`SELECT trade_date, ts, price FROM (
+			SELECT trade_date, ts, price, ROW_NUMBER() OVER (
+				PARTITION BY ` + partition + ` ORDER BY ts DESC, source DESC) AS rn
+			FROM price_history WHERE symbol = ? AND trade_date >= ?
+		) WHERE rn = 1 ORDER BY ts ASC`, symbol, cutoff)
 	if err != nil {
 		return nil, err
 	}
@@ -86,6 +81,9 @@ type HistoryPoint struct {
 
 // PrevClose 昨日收盘（涨跌幅基准）：trade_date ≠ 最新 trade_date 的最近一条。
 // 无基准返回 sql.ErrNoRows，由调用方决定输出 null。
+// 两步查询：先取基准日（走 idx_hist_sym 前缀，ms 级），再在该日内取末条——
+// 单条 ORDER BY ts DESC 无 trade_date 下界会触发全历史 TEMP B-TREE（172k 行 137ms，
+// 每 /api/prices 请求 ×30 symbol 放大；两步后单次 ~5ms）。
 func (s *Store) PrevClose(symbol string) (float64, error) {
 	// 基准日取该 symbol 全部行中最新 trade_date（MAX）：同一 symbol 多源多行
 	// （如 sina 冻结行 + tencent 活跃行），LIMIT 1 无 ORDER BY 会读到任一物理行
@@ -93,12 +91,19 @@ func (s *Store) PrevClose(symbol string) (float64, error) {
 	if err := s.db.QueryRow(`SELECT MAX(trade_date) FROM prices WHERE symbol = ?`, symbol).Scan(&curTradeDate); err != nil {
 		return 0, err
 	}
+	var prevDate string
+	if err := s.db.QueryRow(`SELECT MAX(trade_date) FROM price_history WHERE symbol = ? AND trade_date < ?`,
+		symbol, curTradeDate).Scan(&prevDate); err != nil {
+		return 0, err
+	}
+	if prevDate == "" {
+		return 0, sql.ErrNoRows
+	}
 	var price float64
 	err := s.db.QueryRow(`SELECT price FROM price_history
-		WHERE symbol = ? AND trade_date < ?
-		ORDER BY ts DESC LIMIT 1`, symbol, curTradeDate).Scan(&price)
+		WHERE symbol = ? AND trade_date = ?
+		ORDER BY ts DESC LIMIT 1`, symbol, prevDate).Scan(&price)
 	if err == sql.ErrNoRows {
-		// 今日无昨日数据：再退一步取同 trade_date 内最早一条（首日兜底，返回 ErrNoRows 更符合方案——首日显示「--」）
 		return 0, sql.ErrNoRows
 	}
 	return price, err
@@ -194,11 +199,13 @@ func CalcRecycleEstimate(au9999 float64, bankRange, brandRange [2]float64) []Rec
 	}
 }
 
-// PriceBySymbol 单品种最新价。
+// PriceBySymbol 单品种最新价（按 quote_time 取最新——同一 symbol 多源多行时
+// LIMIT 1 无 ORDER BY 会按 rowid 取到任意源，源停更时锚点冻结在旧价）。
 func (s *Store) PriceBySymbol(symbol string) (PriceRow, error) {
 	var r PriceRow
 	err := s.db.QueryRow(`SELECT source, symbol, price_type, weight, price, currency, unit,
-		quote_time, trade_date, updated_at FROM prices WHERE symbol = ? LIMIT 1`, symbol).
+		quote_time, trade_date, updated_at FROM prices WHERE symbol = ?
+		ORDER BY quote_time DESC LIMIT 1`, symbol).
 		Scan(&r.Source, &r.Symbol, &r.PriceType, &r.Weight, &r.Price,
 			&r.Currency, &r.Unit, &r.QuoteTime, &r.TradeDate, &r.UpdatedAt)
 	return r, err

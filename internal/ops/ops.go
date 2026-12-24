@@ -243,7 +243,9 @@ func (b *Backup) RunOnce(now time.Time) {
 	b.pruneHistory()
 }
 
-// pruneHistory 删除超保留期的 price_history 行（按 trade_date，CST 口径）。
+// pruneHistory 删除超保留期的 price_history 分钟快照行（按 trade_date，CST 口径），
+// 保留 sge 源的日 K 骨架行（ts 含 T15:30）——按日豁免会让每个交易日（都有日 K）
+// 的分钟行永远删不掉（第 3 轮审查实证）。
 // DELETE 不缩小文件——空间在后续 VACUUM INTO 备份的自然复用中逐步回收，
 // 不在业务时段做全量 VACUUM（会独占写锁阻塞 intl 每分钟写入）。
 func (b *Backup) pruneHistory() {
@@ -257,8 +259,8 @@ func (b *Backup) pruneHistory() {
 		return
 	}
 	defer db.Close()
-	res, err := db.Exec(`DELETE FROM price_history WHERE trade_date < ? AND trade_date NOT IN
-		(SELECT DISTINCT trade_date FROM price_history WHERE ts LIKE '%T15:30%')`, cutoff)
+	res, err := db.Exec(`DELETE FROM price_history
+		WHERE trade_date < ? AND NOT (ts LIKE '%T15:30%' AND source = 'sge')`, cutoff)
 	if err != nil {
 		log.Printf("[ops] history 清理失败: %v", err)
 		return
