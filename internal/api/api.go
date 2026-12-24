@@ -18,14 +18,14 @@ import (
 
 // Dependencies API 依赖注入。
 type Dependencies struct {
-	DB        *store.Store
-	Cache     *cache.Cache
-	Cal       *calendar.Calendar
+	DB           *store.Store
+	Cache        *cache.Cache
+	Cal          *calendar.Calendar
 	FrontendPoll time.Duration // 前端建议轮询间隔（交易时段）
 	IdlePoll     time.Duration // 非交易时段建议间隔（60s）
-	LimiterR   float64          // 每 IP 限流速率（qps）
-	LimiterB   int              // 令牌桶容量
-	RecycleCfg RecycleCfg       // 回收估算价差配置
+	LimiterR     float64       // 每 IP 限流速率（qps）
+	LimiterB     int           // 令牌桶容量
+	RecycleCfg   RecycleCfg    // 回收估算价差配置
 }
 
 // Handler 注册全部 API 路由：/api/health、/api/prices、/api/prices/history、/api/session。
@@ -145,7 +145,7 @@ func (d Dependencies) pollInterval() time.Duration {
 // ---- /api/prices/history ----
 
 type HistoryResponse struct {
-	Symbol string             `json:"symbol"`
+	Symbol string               `json:"symbol"`
 	Points []store.HistoryPoint `json:"points"`
 }
 
@@ -221,7 +221,10 @@ func nextOpenTime(cal *calendar.Calendar, now time.Time) time.Time {
 
 // ---- 限流 ----
 
-type limiterParams struct{ r float64; b int }
+type limiterParams struct {
+	r float64
+	b int
+}
 
 func (d Dependencies) limiterParams() limiterParams {
 	r, b := d.LimiterR, d.LimiterB
@@ -324,9 +327,9 @@ func writeError(w http.ResponseWriter, status int, code, msg string) {
 // ---- /api/recycle-estimate ----
 
 type RecycleResponse struct {
-	Anchors  map[string]float64             `json:"anchors"`  // 锚点价（SGE.AU9999）
-	Ranges   []store.RecycleEstimate        `json:"ranges"`
-	AsOf     string                         `json:"as_of"`
+	Anchors map[string]float64      `json:"anchors"` // 锚点价（SGE.AU9999）
+	Ranges  []store.RecycleEstimate `json:"ranges"`
+	AsOf    string                  `json:"as_of"`
 }
 
 // RecycleCfg 回收估算配置（银行/品牌两档价差区间）。

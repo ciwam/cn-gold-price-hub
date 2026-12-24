@@ -12,7 +12,7 @@ var Cst = time.FixedZone("CST", 8*3600)
 
 // Holiday 节假日条目（方案 §四 schema 钉死）。
 type Holiday struct {
-	Date    string   `json:"date"`    // YYYY-MM-DD
+	Date    string   `json:"date"` // YYYY-MM-DD
 	Name    string   `json:"name"`
 	Markets []string `json:"markets"` // sge / shfe
 }
@@ -103,7 +103,6 @@ func (c *Calendar) nightSessionContinues(today time.Time) bool {
 	}
 	return false
 }
-
 
 // StaleDetector 收盘兜底：交易时段内连续 10 分钟价格与时间戳均未推进 → 判定收盘。
 type StaleDetector struct {

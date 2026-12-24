@@ -54,7 +54,7 @@ func (s *Store) History(symbol string, days int, cutoff string) ([]HistoryPoint,
 	}
 	rows, err := s.db.Query(`SELECT trade_date, ts, price FROM (
 			SELECT trade_date, ts, price, ROW_NUMBER() OVER (
-				PARTITION BY ` + partition + ` ORDER BY ts DESC, source DESC) AS rn
+				PARTITION BY `+partition+` ORDER BY ts DESC, source DESC) AS rn
 			FROM price_history WHERE symbol = ? AND trade_date >= ?
 		) WHERE rn = 1 ORDER BY ts ASC`, symbol, cutoff)
 	if err != nil {
@@ -183,10 +183,10 @@ type RecycleEstimateInput struct {
 
 // RecycleEstimate 回收参考区间（方案 §2.4 钉死：SGE−[X,Y]，按档分区间）。
 type RecycleEstimate struct {
-	Kind  string  `json:"kind"`  // bank / brand
-	Lo    float64 `json:"lo"`
-	Hi    float64 `json:"hi"`
-	Note  string  `json:"note"`
+	Kind string  `json:"kind"` // bank / brand
+	Lo   float64 `json:"lo"`
+	Hi   float64 `json:"hi"`
+	Note string  `json:"note"`
 }
 
 // CalcRecycleEstimate 基于主锚价计算回收区间。

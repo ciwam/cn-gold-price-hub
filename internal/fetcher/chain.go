@@ -22,9 +22,9 @@ type ChainFetcher struct {
 	ProbeSuccess int           // 连续成功次数 → 切回主源（默认 2）
 
 	mu           sync.Mutex
-	active       int      // 当前生效的链下标
-	consecFails  int      // 当前源连续失败次数
-	probeStreak  int      // 主源探测连续成功计数
+	active       int // 当前生效的链下标
+	consecFails  int // 当前源连续失败次数
+	probeStreak  int // 主源探测连续成功计数
 	lastProbe    time.Time
 	lastSwitchAt time.Time
 }
