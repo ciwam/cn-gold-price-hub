@@ -156,11 +156,15 @@ func (f *HJJJFetcher) parseBankTable(t HTML, want map[string]bool, out map[strin
 		if !ok {
 			continue
 		}
-		// 银行表报价时间只有 HH:MM:SS，拼当日日期
+		// 银行表报价时间只有 HH:MM:SS，拼当日日期；
+		// 页面滞后（节假日/站点故障未更新）时拼出的是未来时刻，钳到 now
 		quoteTime := now
 		if tm, err := time.ParseInLocation("15:04:05", strings.TrimSpace(c[len(c)-1]), Cst); err == nil {
 			y, m, d := now.In(Cst).Date()
 			quoteTime = time.Date(y, m, d, tm.Hour(), tm.Minute(), tm.Second(), 0, Cst)
+		}
+		if quoteTime.After(now) {
+			quoteTime = now
 		}
 		out[sym] = PricePoint{
 			Source: f.Name(), Symbol: sym, PriceType: PriceTypeBankBar,

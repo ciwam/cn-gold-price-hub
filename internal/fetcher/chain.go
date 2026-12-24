@@ -76,6 +76,9 @@ func (c *ChainFetcher) Fetch(ctx context.Context, symbols []string) (map[string]
 			}
 		} else {
 			c.probeStreak = 0
+			// 探测失败也要回写 lastProbe，使闸门按 ProbeEvery 重新闭合；
+			// 否则 time.Since(lastProbe) 永远超限，此后每轮 Fetch 都打主源
+			c.lastProbe = time.Now()
 		}
 		c.mu.Unlock()
 		if err == nil && len(pts) > 0 {

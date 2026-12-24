@@ -87,6 +87,12 @@ cmd_run_bg() {
     return 1
   fi
   bold "==> 后台运行（日志: ${BG_LOG}）"
+  # 前端先构建并拷入 embed 目录（与 cmd_run 一致；否则 go build 缺 dist 必然失败）
+  if [ ! -d web/dist ]; then
+    echo "==> 构建前端"
+    (cd web && npm run build >/dev/null 2>&1) || { echo "前端构建失败"; exit 1; }
+  fi
+  rm -rf internal/webui/dist && cp -r web/dist internal/webui/dist
   go build -o "${BIN_NAME}" ./cmd/server
   nohup "./${BIN_NAME}" -data-dir "${DEPLOY_DIR}/data" -log-dir "${DEPLOY_DIR}/logs" "$@" > "${BG_LOG}" 2>&1 &
   echo $! > "${PID_FILE}"
@@ -180,29 +186,31 @@ cmd_deploy() {
   # holidays.json 为代码维护数据，随二进制一并覆盖上传（不同于 config.yaml）
   SCP_CMD "holidays.json" "${SSH_HOST}:${remote_tmp}/holidays.json.new"
   # 更新部署（远程已有二进制）只更新程序，不动远程 config.yaml 与数据；
-  # 全新部署（目录为空）才上传 config.yaml
-  is_fresh="$(SSH_CMD "[ -f ${REMOTE_DIR}/${REMOTE_BIN} ] && echo no || echo yes" || echo yes)"
+  # 全新部署（目录为空）才上传 config.yaml。
+  # fail-closed：SSH 探测失败直接中止（若吞成 yes 会误走全新部署、覆盖远程 config.yaml）
+  is_fresh="$(SSH_CMD "[ -f ${REMOTE_DIR}/${REMOTE_BIN} ] && echo no || echo yes")" \
+    || { echo ">>> SSH 探测失败（网络/认证异常），中止部署以免误覆盖远程配置"; exit 1; }
   if [ "${is_fresh}" = "yes" ]; then
     echo "    全新部署：上传二进制 + config.yaml"
     SCP_CMD "${DEPLOY_DIR}/config.yaml" "${SSH_HOST}:${remote_tmp}/config.yaml.new"
   else
     echo "    更新部署：仅更新二进制（保留远程 config.yaml 与 data/logs）"
   fi
-  # 二进制先传 tmp，成功后原子切换（服务不中断）
+  # 二进制先传 tmp，成功后切换（&& 串联保证原子性：任一步失败立即中断，不留中间态）
   SCP_CMD "${DIST_DIR}/${BIN_NAME}-linux-amd64" "${SSH_HOST}:${remote_tmp}/${REMOTE_BIN}.new"
   if [ "${is_fresh}" = "yes" ]; then
-    SSH_CMD "chmod +x ${remote_tmp}/${REMOTE_BIN}.new
-             if [ -f ${REMOTE_DIR}/${REMOTE_BIN} ]; then mv ${REMOTE_DIR}/${REMOTE_BIN} ${remote_tmp}/${REMOTE_BIN}.bak-${ts}; fi
-             if [ -f ${REMOTE_DIR}/config.yaml ]; then mv ${REMOTE_DIR}/config.yaml ${remote_tmp}/config.yaml.bak-${ts}; fi
-             mv ${remote_tmp}/${REMOTE_BIN}.new ${REMOTE_DIR}/${REMOTE_BIN}
-             mv ${remote_tmp}/config.yaml.new ${REMOTE_DIR}/config.yaml
-             mv ${remote_tmp}/holidays.json.new ${REMOTE_DIR}/holidays.json
+    SSH_CMD "set -e; chmod +x ${remote_tmp}/${REMOTE_BIN}.new &&
+             if [ -f ${REMOTE_DIR}/${REMOTE_BIN} ]; then mv ${REMOTE_DIR}/${REMOTE_BIN} ${remote_tmp}/${REMOTE_BIN}.bak-${ts}; fi &&
+             if [ -f ${REMOTE_DIR}/config.yaml ]; then mv ${REMOTE_DIR}/config.yaml ${remote_tmp}/config.yaml.bak-${ts}; fi &&
+             mv ${remote_tmp}/${REMOTE_BIN}.new ${REMOTE_DIR}/${REMOTE_BIN} &&
+             mv ${remote_tmp}/config.yaml.new ${REMOTE_DIR}/config.yaml &&
+             mv ${remote_tmp}/holidays.json.new ${REMOTE_DIR}/holidays.json &&
              cd ${remote_tmp} && ls -t ${REMOTE_BIN}.bak-* 2>/dev/null | tail -n +4 | xargs -r rm -f"
   else
-    SSH_CMD "chmod +x ${remote_tmp}/${REMOTE_BIN}.new
-             mv ${REMOTE_DIR}/${REMOTE_BIN} ${remote_tmp}/${REMOTE_BIN}.bak-${ts}
-             mv ${remote_tmp}/${REMOTE_BIN}.new ${REMOTE_DIR}/${REMOTE_BIN}
-             mv ${remote_tmp}/holidays.json.new ${REMOTE_DIR}/holidays.json
+    SSH_CMD "set -e; chmod +x ${remote_tmp}/${REMOTE_BIN}.new &&
+             mv ${REMOTE_DIR}/${REMOTE_BIN} ${remote_tmp}/${REMOTE_BIN}.bak-${ts} &&
+             mv ${remote_tmp}/${REMOTE_BIN}.new ${REMOTE_DIR}/${REMOTE_BIN} &&
+             mv ${remote_tmp}/holidays.json.new ${REMOTE_DIR}/holidays.json &&
              cd ${remote_tmp} && ls -t ${REMOTE_BIN}.bak-* 2>/dev/null | tail -n +4 | xargs -r rm -f"
   fi
   echo "    新二进制已就位（旧版备份 ${remote_tmp}/${REMOTE_BIN}.bak-${ts}，保留最近 3 份）"
@@ -212,7 +220,7 @@ cmd_deploy() {
   remote_manage stop || true
 
   bold "==> 启动远程服务 (:${REMOTE_PORT})"
-  remote_manage start
+  remote_manage start || { echo ">>> 启动失败，回滚到上一版本"; rollback_remote "${ts}"; exit 1; }
 
   # 4. 健康检查
   bold "==> 等待健康检查 (${HEALTH_PATH})"
@@ -233,9 +241,20 @@ cmd_deploy() {
   else
     echo ">>> 服务启动失败，最近日志："
     SSH_CMD "tail -20 ${REMOTE_DIR}/logs/server.log" || true
+    echo ">>> 自动回滚到上一版本"
+    rollback_remote "${ts}"
     exit 1
   fi
   # trap EXIT 会再执行一次 do_clean（5. 清理缓存）
+}
+
+# rollback_remote 健康检查失败时回滚到本次备份的旧二进制并重启。
+rollback_remote() {
+  local ts="$1"
+  SSH_CMD "set -e; if [ -f ${REMOTE_DIR}/tmp/${REMOTE_BIN}.bak-${ts} ]; then
+             mv ${REMOTE_DIR}/tmp/${REMOTE_BIN}.bak-${ts} ${REMOTE_DIR}/${REMOTE_BIN};
+             ${REMOTE_DIR}/manage-remote.sh restart;
+           fi" || echo ">>> 回滚失败，请手工检查 ${REMOTE_DIR}/tmp/"
 }
 
 # remote_sync_manage_sh 把远程管理脚本（start/stop/restart/status）上传到远程。

@@ -35,10 +35,10 @@ export function usePoll() {
       } catch (e) {
         if (cancelled) return;
         setOffline(true);
-        const limited = (e as { limited?: boolean }).limited === true;
-        if (limited) backoffRef.current = Math.min(backoffRef.current * 2, 60);
-        const delay = limited ? backoffRef.current * 1000 : Math.min(backoffRef.current * 2, 60) * 1000;
-        timer = setTimeout(tick, delay);
+        // 所有失败（429/5xx/网络错误）统一指数退避：不回写倍数的话
+        // delay 恒为 2s，服务故障时每个客户端都变成 2s 重试风暴
+        backoffRef.current = Math.min(backoffRef.current * 2, 60);
+        timer = setTimeout(tick, backoffRef.current * 1000);
       }
     };
     tick();

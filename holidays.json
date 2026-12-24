@@ -7,6 +7,7 @@
   {"date": "2027-02-09", "name": "春节（初四）", "markets": ["sge", "shfe"]},
   {"date": "2027-02-10", "name": "春节（初五）", "markets": ["sge", "shfe"]},
   {"date": "2027-02-11", "name": "春节（初六）", "markets": ["sge", "shfe"]},
+  {"date": "2027-02-12", "name": "春节（初七）", "markets": ["sge", "shfe"]},
   {"date": "2027-04-05", "name": "清明节", "markets": ["sge", "shfe"]},
   {"date": "2027-05-03", "name": "劳动节", "markets": ["sge", "shfe"]},
   {"date": "2027-05-04", "name": "劳动节", "markets": ["sge", "shfe"]},

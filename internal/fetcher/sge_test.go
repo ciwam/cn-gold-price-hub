@@ -14,7 +14,7 @@ func sgeCutoff() time.Time {
 func TestPickSGELastValidSkipsPlaceholderDaySession(t *testing.T) {
 	times := []string{"20:00", "20:01", "02:28", "02:29", "02:30", "09:00", "15:29", "15:30"}
 	data := []string{"782.49", "782.49", "806.32", "806.32", "806.32", "777.0", "777.0", "777.0"}
-	price, lastTime, err := pickSGELastValid(times, data, sgeCutoff())
+	price, lastTime, err := pickSGELastValid(times, data, sgeCutoff(), sgeCutoff())
 	if err != nil {
 		t.Fatalf("应成功: %v", err)
 	}
@@ -31,7 +31,7 @@ func TestPickSGELastValidNormalIntraday(t *testing.T) {
 	c, _ := parseSGEDelayStr("2026年12月07日 10:31:00")
 	times := []string{"20:00", "02:30", "09:00", "09:01", "10:30", "10:31"}
 	data := []string{"782.49", "806.32", "800.00", "801.00", "803.50", "804.00"}
-	price, lastTime, err := pickSGELastValid(times, data, c)
+	price, lastTime, err := pickSGELastValid(times, data, c, c)
 	if err != nil {
 		t.Fatalf("应成功: %v", err)
 	}
@@ -45,7 +45,7 @@ func TestPickSGELastValidAfterClose(t *testing.T) {
 	c, _ := parseSGEDelayStr("2026年12月07日 15:30:00")
 	times := []string{"20:00", "02:30", "09:00", "15:30"}
 	data := []string{"782.49", "806.32", "800.00", "798.88"}
-	price, lastTime, err := pickSGELastValid(times, data, c)
+	price, lastTime, err := pickSGELastValid(times, data, c, c)
 	if err != nil {
 		t.Fatalf("应成功: %v", err)
 	}
@@ -59,7 +59,7 @@ func TestPickSGELastValidAllPlaceholder(t *testing.T) {
 	c, _ := parseSGEDelayStr("2026年12月07日 02:29:54")
 	times := []string{"09:00", "15:30"}
 	data := []string{"777.0", "777.0"}
-	if _, _, err := pickSGELastValid(times, data, c); err == nil {
+	if _, _, err := pickSGELastValid(times, data, c, c); err == nil {
 		t.Fatal("cutoff 前无有效点应报错")
 	}
 }
@@ -69,7 +69,7 @@ func TestPickSGELastValidSkipsZeroPoints(t *testing.T) {
 	c, _ := parseSGEDelayStr("2026年12月07日 15:30:00")
 	times := []string{"20:00", "02:30", "09:00", "09:01", "15:30"}
 	data := []string{"782.49", "806.32", "0", "0", "798.88"}
-	price, _, err := pickSGELastValid(times, data, c)
+	price, _, err := pickSGELastValid(times, data, c, c)
 	if err != nil {
 		t.Fatalf("应成功: %v", err)
 	}
@@ -95,5 +95,43 @@ func TestReconstructSGEQuoteTimeNightSession(t *testing.T) {
 	qt := reconstructSGEQuoteTime("02:29", cutoff)
 	if qt.Month() != time.December || qt.Day() != 7 || qt.Hour() != 2 {
 		t.Fatalf("夜盘报价时刻应为 12-07 02:29，得到 %s", qt)
+	}
+}
+
+// 夜盘晚段（周一 20:48，delaystr=合约日 12-08 20:48 晚于真实时刻）：
+// 锚定按合约日（首点 20:00 属 12-07 晚），过滤截到 now=12-07 20:48，
+// 应取夜盘当前真实价，而非日盘 15:30 的占位价。
+func TestPickSGELastValidNightSessionLateSegment(t *testing.T) {
+	anchor, _ := parseSGEDelayStr("2026年12月08日 20:48:53") // 合约日时刻（未来）
+	now, _ := parseSGEDelayStr("2026年12月07日 20:48:00")    // 真实当前时刻
+	times := []string{"20:00", "20:47", "20:48", "09:00", "15:30"}
+	data := []string{"778.00", "778.89", "779.00", "771.0", "771.0"} // 日盘段为占位
+	price, lastTime, err := pickSGELastValid(times, data, anchor, now)
+	if err != nil {
+		t.Fatalf("应成功: %v", err)
+	}
+	if price != 779.00 || lastTime != "20:48" {
+		t.Fatalf("夜盘晚段应取 779.00@20:48，得到 %v@%s", price, lastTime)
+	}
+	qt := reconstructSGEQuoteTime(lastTime, now)
+	if qt.Hour() != 20 || qt.Day() != 7 {
+		t.Fatalf("quoteTime 应为 12-07 20:48，得到 %s", qt)
+	}
+	if qt.After(now) {
+		t.Fatalf("quoteTime 不得晚于 now: %s > %s", qt, now)
+	}
+}
+
+// times/data 长度不一致：不得 panic，按可用点正常解析。
+func TestPickSGELastValidMismatchedLength(t *testing.T) {
+	c := sgeCutoff()
+	times := []string{"20:00", "20:01", "02:29", "09:00", "15:30"}
+	data := []string{"782.49", "782.49", "806.32"} // 比.times 短
+	price, _, err := pickSGELastValid(times, data, c, c)
+	if err != nil {
+		t.Fatalf("应成功: %v", err)
+	}
+	if price != 806.32 {
+		t.Fatalf("应取 806.32，得到 %v", price)
 	}
 }

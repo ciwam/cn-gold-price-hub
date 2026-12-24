@@ -78,8 +78,13 @@ export function Sparkline({ symbols }: { symbols: { symbol: string; name: string
   if (points.length < 2) return <div className="spark-empty">历史数据不足（每日收盘将逐步累积）</div>;
 
   const prices = points.map((p) => p.price);
-  const min = Math.min(...prices);
-  const max = Math.max(...prices);
+  // 循环求最值：Math.min(...prices) 在点数超 ~12.4 万时抛 RangeError（365 天视图）
+  let min = Infinity;
+  let max = -Infinity;
+  for (const p of prices) {
+    if (p < min) min = p;
+    if (p > max) max = p;
+  }
   const span = max - min || 1;
   // X 轴按真实时间分布（方案一）：日 K 点按天拉开，当天分时点自然挤在末段，
   // 避免「按点序均分」时同一天的几十个点把历史区间压扁

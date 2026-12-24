@@ -102,7 +102,7 @@ func (c *HTTPClient) limiterFor(host string) *rate.Limiter {
 	return l
 }
 
-// Get 按序重试的 GET（退避 5s→30s→5min 封顶），返回响应体。
+// Get 按序重试的 GET（退避 2s→10s→60s，确定性 4xx 不重试），返回响应体。
 func (c *HTTPClient) Get(ctx context.Context, rawURL string) ([]byte, error) {
 	return c.do(ctx, http.MethodGet, rawURL, nil)
 }
@@ -112,7 +112,18 @@ func (c *HTTPClient) PostForm(ctx context.Context, rawURL string, form url.Value
 	return c.do(ctx, http.MethodPost, rawURL, form)
 }
 
-var backoffs = []time.Duration{5 * time.Second, 30 * time.Second, 5 * time.Minute}
+// do 按序重试：退避 2s→10s→60s（总预算 <1.5min，与 5s 实时 tick 匹配——
+// 原 5min 退避会把 tick goroutine 挂起近 6 分钟，冻结整条实时管线）。
+// 确定性 4xx（除 408/429）不重试：反爬封禁/参数错误重试无意义且加重封禁。
+var backoffs = []time.Duration{2 * time.Second, 10 * time.Second, 60 * time.Second}
+
+// retryableStatus 确定性 4xx 不重试（408 超时/429 限流仍属瞬时，保留重试）。
+func retryableStatus(code int) bool {
+	if code < 400 || code >= 500 {
+		return true // 2xx/3xx 不会到这；5xx 可重试
+	}
+	return code == http.StatusRequestTimeout || code == http.StatusTooManyRequests
+}
 
 func (c *HTTPClient) do(ctx context.Context, method, rawURL string, form url.Values) ([]byte, error) {
 	lim := c.limiterFor(hostOf(rawURL))
@@ -138,6 +149,10 @@ func (c *HTTPClient) do(ctx context.Context, method, rawURL string, form url.Val
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		// 确定性 4xx 立即失败（错误信息保留状态码供 chain/告警判断）
+		if sc, ok := statusCodeOf(lastErr); ok && !retryableStatus(sc) {
+			return nil, lastErr
+		}
 		if attempt < len(backoffs) {
 			select {
 			case <-time.After(backoffs[attempt]):
@@ -147,6 +162,18 @@ func (c *HTTPClient) do(ctx context.Context, method, rawURL string, form url.Val
 		}
 	}
 	return nil, fmt.Errorf("%s %s 连续 %d 次失败: %w", method, hostOf(rawURL), len(backoffs)+1, lastErr)
+}
+
+// statusCodeOf 从 once 返回的 "HTTP %d" 错误中解析状态码。
+func statusCodeOf(err error) (int, bool) {
+	if err == nil {
+		return 0, false
+	}
+	var code int
+	if _, scanErr := fmt.Sscanf(err.Error(), "HTTP %d", &code); scanErr != nil {
+		return 0, false
+	}
+	return code, true
 }
 
 func (c *HTTPClient) once(ctx context.Context, method, rawURL string, form url.Values) ([]byte, error) {

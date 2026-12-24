@@ -3,6 +3,7 @@ package fetcher
 import (
 	"fmt"
 	"math"
+	"sync"
 	"time"
 )
 
@@ -29,9 +30,16 @@ func DailySanity() SanityParams {
 	return p
 }
 
+// IntlSanity 国际盘参数：XAU.USD/XAU.GC 为 USD/盎司，与 CNY/克共用区间
+// 会在金价破 5000 USD/oz 后全部被拒，单独放宽区间。
+func IntlSanity() SanityParams {
+	return SanityParams{MinPrice: 500, MaxPrice: 20000, DeviationPct: 0.045, OpenGrace: true, SessionFactor: 2}
+}
+
 // Validator 逐 symbol 记忆上一有效值，执行 sanity 校验。
-// 非并发安全：每个 fetcher 的写路径串行使用同一个 Validator。
+// 内部有锁保护：sge 源会被实时 tick 与日更 tick 两个 goroutine 并发调用。
 type Validator struct {
+	mu            sync.Mutex
 	params        SanityParams
 	last          map[string]float64
 	lastTime      map[string]time.Time
@@ -49,6 +57,8 @@ func NewValidator(params SanityParams) *Validator {
 
 // Validate 校验一条数据；通过则记录为该 symbol 的最新有效值。
 func (v *Validator) Validate(pp PricePoint) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
 	if math.IsNaN(pp.Price) || math.IsInf(pp.Price, 0) {
 		return &ValidateErr{Symbol: pp.Symbol, Reason: fmt.Sprintf("价格非法: %v", pp.Price)}
 	}

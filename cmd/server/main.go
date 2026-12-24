@@ -166,6 +166,9 @@ func run(args []string) error {
 			RecycleCfg: api.RecycleCfg{BankRange: cfg.RecycleEstimate.Bank, BrandRange: cfg.RecycleEstimate.Brand},
 		})),
 		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      15 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 
 	errCh := make(chan error, 1)

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -42,10 +43,14 @@ func New(cfg *config.Config, cal *calendar.Calendar, c *cache.Cache, st *store.S
 	alerts := NewAlerter(cfg.Alerts.DingtalkWebhook, cfg.Alerts.MinInterval)
 	validators := make(map[string]*fetcher.Validator, len(registry))
 	dailySources := map[string]bool{"jijinhao": true, "huangjinjiage": true}
+	intlSources := map[string]bool{"intl": true} // USD/oz，区间单独放宽
 	for name := range registry {
-		if dailySources[name] {
+		switch {
+		case dailySources[name]:
 			validators[name] = fetcher.NewValidator(fetcher.DailySanity())
-		} else {
+		case intlSources[name]:
+			validators[name] = fetcher.NewValidator(fetcher.IntlSanity())
+		default:
 			validators[name] = fetcher.NewValidator(fetcher.DefaultSanity())
 		}
 	}
@@ -105,21 +110,38 @@ func (s *Scheduler) runTicker(ctx context.Context, name string, every time.Durat
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			fn(ctx)
+			s.safeTick(name, ctx, fn)
 		}
 	}
 }
 
+// safeTick panic 兜底：任何 fetcher 解析路径的 panic（如上游格式漂移导致
+// 数组越界）都不能杀死整个进程——nohup 部署无自动拉起。
+func (s *Scheduler) safeTick(name string, ctx context.Context, fn func(context.Context)) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("[scheduler] %s tick panic（已恢复）: %v\n%s", name, r, debug.Stack())
+			s.alerter.Send(ctx, "panic", fmt.Sprintf("[%s] tick panic（已恢复）: %v", name, r))
+		}
+	}()
+	fn(ctx)
+}
+
 // fetchAndStore 抓取 → sanity → JSONL → DB → 缓存 → health 的统一管线。
 func (s *Scheduler) fetchAndStore(ctx context.Context, name string, symbols []string) {
+	_ = s.fetchAndStoreErr(ctx, name, symbols)
+}
+
+// fetchAndStoreErr 同 fetchAndStore 但返回失败原因（供日更任务决定是否标记完成）。
+func (s *Scheduler) fetchAndStoreErr(ctx context.Context, name string, symbols []string) error {
 	f, ok := s.registry[name]
 	if !ok {
-		return
+		return fmt.Errorf("未知来源 %s", name)
 	}
 	points, err := f.Fetch(ctx, symbols)
 	if err != nil {
 		s.markFail(name, err)
-		return
+		return err
 	}
 	// sanity 校验，拒绝的跳过并告警
 	valid := make([]fetcher.PricePoint, 0, len(points))
@@ -135,8 +157,9 @@ func (s *Scheduler) fetchAndStore(ctx context.Context, name string, symbols []st
 		s.alerter.Send(ctx, "sanity", fmt.Sprintf("[%s] sanity 拒绝 %d 条: %s", name, len(rejected), strings.Join(rejected, "; ")))
 	}
 	if len(valid) == 0 {
-		s.markFail(name, fmt.Errorf("产出 0 条（共 %d，拒绝 %d）", len(points), len(rejected)))
-		return
+		err := fmt.Errorf("产出 0 条（共 %d，拒绝 %d）", len(points), len(rejected))
+		s.markFail(name, err)
+		return err
 	}
 	// JSONL 先写（失败仅告警不阻断）
 	if err := s.jsonl.Append(valid); err != nil {
@@ -145,7 +168,7 @@ func (s *Scheduler) fetchAndStore(ctx context.Context, name string, symbols []st
 	if err := s.st.UpsertPrices(valid); err != nil {
 		s.alerter.Send(ctx, "db", fmt.Sprintf("[%s] prices 落库失败: %v", name, err))
 		s.markFail(name, err)
-		return
+		return err
 	}
 	// 实时档品种追加 history 快照
 	if s.isRealtime(name) {
@@ -160,6 +183,7 @@ func (s *Scheduler) fetchAndStore(ctx context.Context, name string, symbols []st
 	s.mu.Lock()
 	s.lastFetchOK[name] = time.Now()
 	s.mu.Unlock()
+	return nil
 }
 
 // sourcePeriod 源的抓取周期（缓存 stale = 3×周期 按源计算）。
@@ -249,12 +273,14 @@ func (s *Scheduler) dailyTasks() []dailyTask {
 	}
 }
 
-// tickSGEHistory 每日 16:30 增量回填 SGE 日 K（幂等，INSERT OR IGNORE）。
+// tickSGEHistory 每日 16:30 起增量回填 SGE 日 K（幂等，INSERT OR IGNORE）。
+// 窗口 16:30-17:00（ticker 1min 一跳，错过 16:30 整点也能补跑）；
+// 失败不写幂等键，下一分钟自动重试。
 func (s *Scheduler) tickSGEHistory(ctx context.Context) {
 	key := "sge-history"
 	today := time.Now().In(calendar.Cst).Format("2006-01-02")
 	hm := time.Now().In(calendar.Cst).Format("15:04")
-	if hm != "16:30" {
+	if hm < "16:30" || hm >= "17:00" {
 		return
 	}
 	s.mu.Lock()
@@ -265,9 +291,9 @@ func (s *Scheduler) tickSGEHistory(ctx context.Context) {
 	}
 	if err := backfillSGEHistory(ctx, s.st, 30, s.registry["sge"]); err != nil {
 		s.alerter.Send(ctx, "backfill", fmt.Sprintf("[sge-history] 增量回填失败: %v", err))
-	} else {
-		log.Printf("[scheduler] SGE 日 K 增量回填完成 %s", today)
+		return // 失败不标记，下分钟重试
 	}
+	log.Printf("[scheduler] SGE 日 K 增量回填完成 %s", today)
 	s.mu.Lock()
 	s.lastRunDaily[key] = today
 	s.mu.Unlock()
@@ -330,7 +356,12 @@ func (s *Scheduler) tickDaily(ctx context.Context, force ...bool) {
 			continue // 幂等键：当日该时段已跑过
 		}
 		log.Printf("[scheduler] 日更任务 %s @%s 启动", key, slot)
-		s.fetchAndStore(ctx, task.source, task.symbols)
+		if err := s.fetchAndStoreErr(ctx, task.source, task.symbols); err != nil {
+			// 失败不写幂等键：同分钟 ticker 不重跑（key 含 slot），但下个时段槽位
+			// 或下次启动 startup 补跑仍会执行；告警由 fetchAndStore 内部发出
+			log.Printf("[scheduler] 日更任务 %s @%s 失败: %v", key, slot, err)
+			continue
+		}
 		s.mu.Lock()
 		s.lastRunDaily[key+"_slot_"+slot] = today
 		s.mu.Unlock()
@@ -375,7 +406,10 @@ func (a *Alerter) Send(ctx context.Context, kind, msg string) {
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
+	// 独立带超时 client：DefaultClient 无超时，webhook 挂起会永久卡死调用方
+	// tick goroutine（Send 在 fetchAndStore/markFail 中同步调用）
+	alertClient := &http.Client{Timeout: 5 * time.Second}
+	resp, err := alertClient.Do(req)
 	if err != nil {
 		log.Printf("[alert] 钉钉发送失败: %v", err)
 		return

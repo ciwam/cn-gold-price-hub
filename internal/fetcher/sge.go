@@ -86,14 +86,22 @@ func (f *SGEFetcher) fetchQuotations(ctx context.Context, now time.Time) (PriceP
 	if err != nil {
 		return PricePoint{}, fmt.Errorf("解析 delaystr %q: %w", resp.DelayStr, err)
 	}
-	price, lastTime, err := pickSGELastValid(resp.Times, resp.Data, cutoff)
+	// 夜盘 20:00-23:59 时段 delaystr 是「合约日当前时刻」（如合约日 12-08 的 20:48，
+	// 晚于真实当前时刻）。数组是合约日完整骨架（昨夜盘+日盘+占位），日盘占位段的
+	// 绝对时间 <= cutoff，按 cutoff 过滤会取到日盘 15:30 占位价。
+	// 锚定与过滤分离：锚定按 delaystr 日期（首点 20:00 属合约日前一日），
+	// 过滤截止用 min(delaystr, now)——夜盘晚段即 now，只取夜盘真实点。
+	anchor := cutoff
+	filter := cutoff
+	if filter.After(now) {
+		filter = now
+	}
+	price, lastTime, err := pickSGELastValid(resp.Times, resp.Data, anchor, filter)
 	if err != nil {
 		return PricePoint{}, err
 	}
-	quoteTime := reconstructSGEQuoteTime(lastTime, cutoff)
-	// 夜盘时段 delaystr 是「合约日当前时刻」（如合约日 12-08 的 20:48），
-	// 重建出的「日盘 15:30 收盘价」时刻会在未来（现在才 12-07 20:48）。
-	// 未来时刻的报价对历史/走势都是错的：截到 now，价即夜盘当前价。
+	quoteTime := reconstructSGEQuoteTime(lastTime, filter)
+	// 兜底：quote_time 不得晚于抓取时刻
 	if quoteTime.After(now) {
 		quoteTime = now
 	}
@@ -110,16 +118,17 @@ func parseSGEDelayStr(s string) (time.Time, error) {
 }
 
 // pickSGELastValid 在分时数组中取截止时刻前最后一个非零价。
-// times 为纯 HH:MM，按数组顺序跨午夜 +1 天恢复绝对时刻（首点 20:00 属 cutoff 前一日）。
-func pickSGELastValid(times, data []string, cutoff time.Time) (float64, string, error) {
-	// 首点日期锚定：数组总是夜盘 20:00 起（属 cutoff 前一晚），或日盘 09:00 起（属当天）。
+// anchor 锚定首点日期（夜盘 20:00 属 anchor 前一日），filter 为过滤截止时刻；
+// 二者分离：夜盘晚段 anchor=合约日（未来日期），filter=now（只取夜盘真实点）。
+func pickSGELastValid(times, data []string, anchor, filter time.Time) (float64, string, error) {
+	// 首点日期锚定：数组总是夜盘 20:00 起（属 anchor 前一晚），或日盘 09:00 起（属当天）。
 	// 20:00-23:59 → prev 日；00:00-15:30 → 当日。
-	firstDay := cutoff
+	firstDay := anchor
 	if len(times) > 0 {
 		if t, err := time.ParseInLocation("15:04", times[0], Cst); err == nil && t.Hour() >= 20 {
-			firstDay = time.Date(cutoff.Year(), cutoff.Month(), cutoff.Day(), 0, 0, 0, 0, Cst).AddDate(0, 0, -1)
+			firstDay = time.Date(anchor.Year(), anchor.Month(), anchor.Day(), 0, 0, 0, 0, Cst).AddDate(0, 0, -1)
 		} else if err == nil {
-			firstDay = time.Date(cutoff.Year(), cutoff.Month(), cutoff.Day(), 0, 0, 0, 0, Cst)
+			firstDay = time.Date(anchor.Year(), anchor.Month(), anchor.Day(), 0, 0, 0, 0, Cst)
 		}
 	}
 	day := firstDay
@@ -127,6 +136,9 @@ func pickSGELastValid(times, data []string, cutoff time.Time) (float64, string, 
 	lastTime := ""
 	var prevWall int // 前一点 wall 分钟数（-1 = 未知）
 	for i, tv := range times {
+		if i >= len(data) {
+			break // 上游 times/data 长度不一致时防越界 panic
+		}
 		t, err := time.ParseInLocation("15:04", tv, Cst)
 		if err != nil {
 			continue
@@ -137,7 +149,7 @@ func pickSGELastValid(times, data []string, cutoff time.Time) (float64, string, 
 		}
 		prevWall = wall
 		abs := time.Date(day.Year(), day.Month(), day.Day(), t.Hour(), t.Minute(), 0, 0, Cst)
-		if abs.After(cutoff) {
+		if abs.After(filter) {
 			continue // 占位/未来点
 		}
 		if p, err := strconv.ParseFloat(strings.TrimSpace(data[i]), 64); err == nil && p > 0 {
@@ -146,22 +158,22 @@ func pickSGELastValid(times, data []string, cutoff time.Time) (float64, string, 
 		}
 	}
 	if price <= 0 {
-		return 0, "", fmt.Errorf("截止 %s 前无有效报价", cutoff.Format("01-02 15:04"))
+		return 0, "", fmt.Errorf("截止 %s 前无有效报价", filter.Format("01-02 15:04"))
 	}
 	return price, lastTime, nil
 }
 
-// reconstructSGEQuoteTime 由末点 HH:MM 与 cutoff 日期恢复报价时刻（跨日回退与原逻辑一致）。
-func reconstructSGEQuoteTime(lastTime string, cutoff time.Time) time.Time {
+// reconstructSGEQuoteTime 由末点 HH:MM 与 filter 日期恢复报价时刻（跨日回退与原逻辑一致）。
+func reconstructSGEQuoteTime(lastTime string, filter time.Time) time.Time {
 	if t, err := time.ParseInLocation("15:04:05", lastTime+":00", Cst); err == nil {
-		y, m, d := cutoff.Date()
+		y, m, d := filter.Date()
 		candidate := time.Date(y, m, d, t.Hour(), t.Minute(), t.Second(), 0, Cst)
-		if candidate.Sub(cutoff) > time.Hour {
+		if candidate.Sub(filter) > time.Hour {
 			candidate = candidate.AddDate(0, 0, -1)
 		}
 		return candidate
 	}
-	return cutoff
+	return filter
 }
 
 // fetchSHAU 上海金基准价：HTML 表格行 [交易日期, 合约, 场次, 轮次, 价格, 申报量]。

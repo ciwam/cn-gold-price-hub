@@ -85,15 +85,15 @@ func (c *Calendar) IsMarketOpen(now time.Time) bool {
 	if minutesOfDay >= 9*60 && minutesOfDay < 15*60+30 {
 		return true
 	}
-	// 夜盘 20:00-24:00（仅当次日也是交易日，即非周五；周五夜盘在下一分支）
+	// 夜盘 20:00-24:00（要求次日为交易日；周五夜盘延伸到周六凌晨 02:30，
+	// 由上面 <02:30 分支用 IsTradingDay(周五) 处理）
 	wd := cst.Weekday()
 	if wd == time.Friday {
-		// 周五夜盘开市（延伸到周六凌晨 02:30，由上面 <02:30 分支用 IsTradingDay(周五) 处理）
 		return minutesOfDay >= 20*60
 	}
 	if minutesOfDay >= 20*60 {
-		// 夜盘要求次日为交易日（周四夜盘若次日周五为节假日则停，由日历覆盖）
-		return true
+		// 夜盘要求次日为交易日：节假日前夜（如国庆前 9-30 晚）实际休市
+		return c.IsTradingDay(cst.AddDate(0, 0, 1))
 	}
 	return false
 }

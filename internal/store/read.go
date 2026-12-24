@@ -69,8 +69,10 @@ type HistoryPoint struct {
 // PrevClose 昨日收盘（涨跌幅基准）：trade_date ≠ 最新 trade_date 的最近一条。
 // 无基准返回 sql.ErrNoRows，由调用方决定输出 null。
 func (s *Store) PrevClose(symbol string) (float64, error) {
+	// 基准日取该 symbol 全部行中最新 trade_date（MAX）：同一 symbol 多源多行
+	// （如 sina 冻结行 + tencent 活跃行），LIMIT 1 无 ORDER BY 会读到任一物理行
 	var curTradeDate string
-	if err := s.db.QueryRow(`SELECT trade_date FROM prices WHERE symbol = ? LIMIT 1`, symbol).Scan(&curTradeDate); err != nil {
+	if err := s.db.QueryRow(`SELECT MAX(trade_date) FROM prices WHERE symbol = ?`, symbol).Scan(&curTradeDate); err != nil {
 		return 0, err
 	}
 	var price float64

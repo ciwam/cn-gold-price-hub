@@ -195,22 +195,26 @@ func handleSession(deps Dependencies) http.HandlerFunc {
 			PollInterval: int(deps.pollInterval().Seconds()),
 		}
 		if !open {
-			resp.NextOpen = nextOpenTime(deps.Cal, now).In(calendar.Cst).Format(time.RFC3339)
+			if next := nextOpenTime(deps.Cal, now); !next.IsZero() {
+				resp.NextOpen = next.In(calendar.Cst).Format(time.RFC3339)
+			} // 零值：15 天内无开市时刻（日历数据缺失），留空不展示错误时间
 		}
 		writeJSON(w, http.StatusOK, resp)
 	}
 }
 
-// nextOpenTime 估算下次开盘时刻（简化：逐分钟向后找第一个开市时刻，最多找 5 天）。
+// nextOpenTime 估算下次开盘时刻（简化：逐分钟向后找第一个开市时刻）。
+// 扫描 15 天：最长连休（春节/国庆 8 天）+ 周末也覆盖；仍未命中则返回零值
+// （handleSession 输出空串，前端隐藏「下次开盘」而非展示错误时间）。
 func nextOpenTime(cal *calendar.Calendar, now time.Time) time.Time {
 	c := now.In(calendar.Cst).Truncate(time.Minute)
-	for i := 0; i < 24*60*5; i++ {
+	for i := 0; i < 24*60*15; i++ {
 		c = c.Add(time.Minute)
 		if cal.IsMarketOpen(c) {
 			return c
 		}
 	}
-	return c
+	return time.Time{}
 }
 
 // ---- 限流 ----
@@ -274,20 +278,31 @@ func (l *ipLimiter) allow(ip string) bool {
 	return lim.Allow()
 }
 
-// clientIP 取 X-Forwarded-For 首个 IP（无则 RemoteAddr）。
+// clientIP 取限流用客户端 IP。
+// 仅信任同机反代（RemoteAddr 为回环）传来的 X-Forwarded-For，且取最后一个条目
+// （nginx $proxy_add_x_forwarded_for 是追加语义，最后一项才是反代写入的真实 IP）；
+// 直连请求一律用 RemoteAddr——XFF 可被客户端任意伪造，无条件信任会绕过限流。
 func clientIP(r *http.Request) string {
-	xff := r.Header.Get("X-Forwarded-For")
-	if xff != "" {
-		if i := strings.Index(xff, ","); i > 0 {
-			xff = xff[:i]
-		}
-		return strings.TrimSpace(xff)
-	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		return r.RemoteAddr
+		host = r.RemoteAddr
 	}
-	return host
+	// 回环直连（同机 nginx 反代）才解析 XFF
+	if host != "127.0.0.1" && host != "::1" {
+		return host
+	}
+	xff := r.Header.Get("X-Forwarded-For")
+	if xff == "" {
+		return host
+	}
+	if i := strings.LastIndex(xff, ","); i >= 0 {
+		xff = xff[i+1:]
+	}
+	ip := strings.TrimSpace(xff)
+	if ip == "" {
+		return host
+	}
+	return ip
 }
 
 // ---- 通用输出 ----
