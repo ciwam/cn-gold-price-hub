@@ -99,10 +99,18 @@ export function Sparkline({ symbols }: { symbols: { symbol: string; name: string
   const y = (p: number) => pad.t + (1 - (p - min) / span) * (h - pad.t - pad.b);
 
   const line = points.map((p, i) => `${i === 0 ? "M" : "L"}${x(i).toFixed(1)},${y(p.price).toFixed(1)}`).join(" ");
+  // 面积填充路径：折线闭合到底边（渐变用，视觉上「托住」曲线）
+  const area = `${line} L${x(points.length - 1).toFixed(1)},${h - pad.b} L${pad.l},${h - pad.b} Z`;
   const up = prices[prices.length - 1] >= prices[0];
   const color = up ? "var(--up)" : "var(--down)";
+  const colorRaw = up ? "#d0342c" : "#0a8f4e"; // 渐变 stops 需字面量（CSS 变量在 SVG 渐变中不稳）
   const last = points[points.length - 1];
   const changePct = ((last.price - prices[0]) / prices[0]) * 100;
+  // 网格线：3 条水平参考线（25%/50%/75% 高度），标注区间内的对应价位
+  const gridLevels = [0.25, 0.5, 0.75].map((f) => ({
+    y: pad.t + f * (h - pad.t - pad.b),
+    price: min + (1 - f) * span,
+  }));
 
   // 悬停点：指针位置 → 时间上最近的数据点（viewBox 坐标换算，preserveAspectRatio=none 拉伸下仍准确）
   const pickIdx = (clientX: number): number | null => {
@@ -177,22 +185,43 @@ export function Sparkline({ symbols }: { symbols: { symbol: string; name: string
           onTouchStart={(e) => e.preventDefault()}
           style={{ touchAction: "none" }}
         >
-          <path d={line} fill="none" stroke={color} strokeWidth="1.8" />
-          <circle cx={x(points.length - 1)} cy={y(last.price)} r="3" fill={color} />
+          <defs>
+            <linearGradient id="spark-fill" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor={colorRaw} stopOpacity="0.16" />
+              <stop offset="100%" stopColor={colorRaw} stopOpacity="0.01" />
+            </linearGradient>
+          </defs>
+          {/* 面积渐变填充（在折线下方） */}
+          <path d={area} fill="url(#spark-fill)" stroke="none" />
+          {/* 折线：vector-effect 固定线宽，preserveAspectRatio=none 拉伸下不变形 */}
+          <path d={line} fill="none" stroke={color} strokeWidth="2" vectorEffect="non-scaling-stroke" strokeLinejoin="round" strokeLinecap="round" />
+          {/* 端点：外圈光晕 + 实心点（non-scaling r 用双层圆模拟） */}
+          <circle cx={x(points.length - 1)} cy={y(last.price)} r="6" fill={colorRaw} opacity="0.15" />
+          <circle cx={x(points.length - 1)} cy={y(last.price)} r="3.2" fill={colorRaw} stroke="#fff" strokeWidth="1.4" />
 
           {hover && (
             <g className="spark-cursor">
               <line
                 x1={x(hoverIdx!)} y1={pad.t}
                 x2={x(hoverIdx!)} y2={h - pad.b}
-                stroke="var(--muted)" strokeWidth="1" strokeDasharray="3 3"
+                stroke="rgba(20,20,16,0.35)" strokeWidth="1" strokeDasharray="2 3" vectorEffect="non-scaling-stroke"
               />
-              <circle cx={x(hoverIdx!)} cy={y(hover.price)} r="4" fill={color} stroke="var(--card)" strokeWidth="1.5" />
+              <circle cx={x(hoverIdx!)} cy={y(hover.price)} r="7" fill={colorRaw} opacity="0.18" />
+              <circle cx={x(hoverIdx!)} cy={y(hover.price)} r="4.2" fill={colorRaw} stroke="#fff" strokeWidth="1.6" />
             </g>
           )}
         </svg>
         {/* 文字层：HTML 绝对定位，不被 preserveAspectRatio=none 拉压变形 */}
         <div className="spark-overlay">
+          {/* 水平网格线 + 价位标注（HTML 层不受拉伸） */}
+          {gridLevels.map((g, i) => (
+            <div key={i}>
+              <div className="spark-gridline" style={{ top: `${(g.y / h) * 100}%` }} />
+              <span className="spark-label muted" style={{ top: `${(g.y / h) * 100}%` }}>
+                {g.price.toFixed(0)}
+              </span>
+            </div>
+          ))}
           <span
             className="spark-label last"
             style={{ top: `${(y(last.price) / h) * 100}%`, color }}
@@ -203,13 +232,13 @@ export function Sparkline({ symbols }: { symbols: { symbol: string; name: string
             className="spark-label muted"
             style={{ top: `${(y(max) / h) * 100}%` }}
           >
-            最高价 {max.toFixed(2)}
+            最高 {max.toFixed(2)}
           </span>
           <span
             className="spark-label muted"
             style={{ top: `${(y(min) / h) * 100}%` }}
           >
-            最低价 {min.toFixed(2)}
+            最低 {min.toFixed(2)}
           </span>
           {hover && (
             <div

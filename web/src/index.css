@@ -1,107 +1,152 @@
 :root {
-  --bg: #f6f6f4;
+  --bg: #f4f4f1;
   --card: #ffffff;
   --text: #1a1a1a;
   --muted: #8a8a86;
   --up: #d0342c;   /* 中国市场惯例：涨红 */
   --down: #0a8f4e; /* 跌绿 */
-  --border: #e5e5e0;
+  --border: #e7e7e2;
   --lag: #b98900;
+  --shadow: 0 1px 2px rgba(20, 20, 16, 0.04), 0 4px 14px rgba(20, 20, 16, 0.05);
+  --shadow-hover: 0 2px 4px rgba(20, 20, 16, 0.05), 0 8px 22px rgba(20, 20, 16, 0.08);
   font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
   color-scheme: light;
 }
 
 * { box-sizing: border-box; }
-body { margin: 0; background: var(--bg); color: var(--text); }
+body {
+  margin: 0;
+  background:
+    radial-gradient(1200px 400px at 50% -100px, rgba(214, 178, 94, 0.10), transparent 70%),
+    var(--bg);
+  color: var(--text);
+  -webkit-font-smoothing: antialiased;
+}
 
-.app { max-width: 860px; margin: 0 auto; padding: 16px 16px 48px; }
+.app { max-width: 880px; margin: 0 auto; padding: 20px 16px 56px; }
 
 /* 断连提示 */
 .offline-bar {
   background: #fff3cd; color: #7a5b00; border: 1px solid #f0dc9c;
-  border-radius: 8px; padding: 8px 12px; margin-bottom: 12px; font-size: 13px;
+  border-radius: 10px; padding: 8px 12px; margin-bottom: 12px; font-size: 13px;
 }
 
-/* 头部 */
-.headline { background: var(--card); border-radius: 12px; padding: 20px; margin-bottom: 16px; border: 1px solid var(--border); }
-.headline h1 { margin: 0 0 8px; font-size: 15px; color: var(--muted); font-weight: 500; }
-.headline-price { font-size: 44px; font-weight: 700; letter-spacing: -1px; line-height: 1.1; }
-.headline-price .unit { font-size: 16px; font-weight: 400; color: var(--muted); }
-.headline-meta { margin-top: 6px; font-size: 12px; color: var(--muted); }
-.market-status { margin-top: 12px; font-size: 13px; }
+/* 头部：主锚卡（金色调点缀，突出「今日金价」） */
+.headline {
+  background: linear-gradient(180deg, #fffdf7 0%, #ffffff 62%);
+  border-radius: 14px; padding: 22px 22px 18px; margin-bottom: 18px;
+  border: 1px solid #f0e9d8;
+  box-shadow: var(--shadow);
+}
+.headline h1 {
+  margin: 0 0 10px; font-size: 14px; color: #a08a4f; font-weight: 600;
+  letter-spacing: 0.12em;
+}
+.headline-price { font-size: 48px; font-weight: 750; letter-spacing: -1.5px; line-height: 1.05; font-variant-numeric: tabular-nums; }
+.headline-price .unit { font-size: 15px; font-weight: 400; color: var(--muted); letter-spacing: 0; margin-left: 2px; }
+.headline-price .up, .headline-price .down { font-size: 18px; font-weight: 600; letter-spacing: 0; margin-left: 8px; vertical-align: 6px; }
+.headline-meta { margin-top: 8px; font-size: 12px; color: var(--muted); }
+.market-status { margin-top: 14px; font-size: 13px; display: flex; align-items: center; gap: 6px; }
 .market-status.open { color: var(--down); }
 .market-status.closed { color: var(--muted); }
+.market-status::before {
+  content: ""; width: 7px; height: 7px; border-radius: 50%;
+  background: currentColor; opacity: 0.85;
+}
 .muted { color: var(--muted); }
 
 /* 分组 */
-.section { margin-top: 24px; }
-.section h2 { font-size: 16px; margin: 0 0 4px; }
-.section-note { margin: 0 0 10px; font-size: 12px; color: var(--muted); }
-.grid { display: grid; grid-template-columns: 1fr; gap: 10px; }
+.section { margin-top: 30px; }
+.section h2 { font-size: 17px; margin: 0 0 4px; font-weight: 650; }
+.section-note { margin: 0 0 12px; font-size: 12px; color: var(--muted); }
+.grid { display: grid; grid-template-columns: 1fr; gap: 12px; }
 
-@media (min-width: 768px) {
+@media (min-width: 640px) {
+  .grid { grid-template-columns: repeat(2, 1fr); }
+}
+@media (min-width: 820px) {
   .grid { grid-template-columns: repeat(3, 1fr); }
 }
 
 /* 卡片 */
 .card {
   background: var(--card); border: 1px solid var(--border);
-  border-radius: 10px; padding: 14px;
+  border-radius: 12px; padding: 15px 16px;
+  box-shadow: var(--shadow);
+  transition: box-shadow 0.18s ease, transform 0.18s ease;
 }
-.price-name { font-size: 13px; color: var(--muted); margin-bottom: 6px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.card:hover { box-shadow: var(--shadow-hover); transform: translateY(-1px); }
+.price-name { font-size: 13px; color: var(--muted); margin-bottom: 8px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .badge {
-  font-size: 10px; background: #f0f0ec; color: var(--muted);
-  padding: 1px 6px; border-radius: 4px;
+  font-size: 10px; background: #f4f1e8; color: #a08a4f;
+  padding: 1px 7px; border-radius: 999px; font-weight: 500;
 }
-.price-value { font-size: 24px; font-weight: 650; font-variant-numeric: tabular-nums; }
-.price-value .price-unit { font-size: 12px; font-weight: 400; color: var(--muted); }
-.price-meta { display: flex; gap: 10px; margin-top: 4px; font-size: 11px; color: var(--muted); flex-wrap: wrap; }
+.price-value { font-size: 25px; font-weight: 680; font-variant-numeric: tabular-nums; letter-spacing: -0.5px; }
+.price-value .price-unit { font-size: 12px; font-weight: 400; color: var(--muted); letter-spacing: 0; }
+.price-meta { display: flex; gap: 10px; margin-top: 6px; font-size: 11px; color: var(--muted); flex-wrap: wrap; }
 .price-meta .up { color: var(--up); }
 .price-meta .down { color: var(--down); }
 .price-cell.lagging .price-value { color: var(--muted); }
-.lag-note { margin-top: 6px; font-size: 11px; color: var(--lag); }
+.lag-note { margin-top: 7px; font-size: 11px; color: var(--lag); }
 .price-cell.unavailable .price-value { font-size: 16px; font-weight: 400; }
 
 /* 页脚 */
-.footer { margin-top: 32px; font-size: 12px; color: var(--muted); line-height: 1.7; }
+.footer { margin-top: 40px; font-size: 12px; color: var(--muted); line-height: 1.8; padding-top: 16px; border-top: 1px solid var(--border); }
 .footer p { margin: 4px 0; }
 
 /* 走势图 */
 .spark { width: 100%; }
-.spark-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; flex-wrap: wrap; gap: 8px; }
+.spark-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; flex-wrap: wrap; gap: 8px; }
 .spark-name { font-size: 14px; font-weight: 600; }
 .spark-ranges { display: flex; gap: 4px; }
 .spark-ranges button {
-  border: 1px solid var(--border); background: var(--card); color: var(--muted);
-  border-radius: 6px; padding: 3px 10px; font-size: 12px; cursor: pointer;
+  border: 1px solid transparent; background: #f2f1ec; color: var(--muted);
+  border-radius: 999px; padding: 4px 12px; font-size: 12px; cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
 }
-.spark-ranges button.active { background: var(--text); color: var(--card); border-color: var(--text); }
-.spark-svg { width: 100%; height: 180px; display: block; }
+.spark-ranges button:hover { color: var(--text); }
+.spark-ranges button.active { background: var(--text); color: #fff; }
+.spark-svg { width: 100%; height: 200px; display: block; }
 
 /* 绘图区：SVG 拉伸铺满，文字层用 HTML 绝对定位叠加（不被拉压变形） */
 .spark-plot { position: relative; }
 .spark-overlay { position: absolute; inset: 0; pointer-events: none; }
+/* 水平网格线（HTML 层画，不受 preserveAspectRatio=none 拉伸影响） */
+.spark-overlay .spark-gridline {
+  position: absolute; left: 0; right: 0; height: 1px;
+  background: rgba(20, 20, 16, 0.05);
+}
 .spark-overlay .spark-label {
   position: absolute; right: 0;
   transform: translateY(-50%);
   font-size: 11px; line-height: 1;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
+  background: rgba(255, 255, 255, 0.82);
+  padding: 2px 4px; border-radius: 4px;
 }
 .spark-overlay .spark-label.muted { color: var(--muted); }
 .spark-tip {
   position: absolute;
-  background: rgba(26, 26, 26, 0.88);
+  background: rgba(26, 26, 26, 0.92);
   color: #fff;
-  border-radius: 6px;
-  padding: 4px 10px;
+  border-radius: 8px;
+  padding: 5px 11px;
   text-align: center;
   white-space: nowrap;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.18);
 }
 .spark-tip-price { font-size: 14px; font-weight: 650; font-variant-numeric: tabular-nums; }
-.spark-tip-date { font-size: 11px; color: rgba(255, 255, 255, 0.75); }
-.spark-footer { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); margin-top: 4px; }
+.spark-tip-date { font-size: 11px; color: rgba(255, 255, 255, 0.75); margin-top: 1px; }
+.spark-footer { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); margin-top: 6px; font-variant-numeric: tabular-nums; }
 .spark-footer .up { color: var(--up); }
 .spark-footer .down { color: var(--down); }
-.spark-empty { color: var(--muted); font-size: 13px; padding: 32px 0; text-align: center; }
+.spark-empty { color: var(--muted); font-size: 13px; padding: 36px 0; text-align: center; }
 .spark-cursor { pointer-events: none; }
+
+/* 小屏：头部价号略缩 */
+@media (max-width: 480px) {
+  .headline { padding: 18px 16px 14px; }
+  .headline-price { font-size: 38px; }
+  .app { padding-top: 14px; }
+}
