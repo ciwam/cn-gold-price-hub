@@ -14,7 +14,7 @@ func sgeCutoff() time.Time {
 func TestPickSGELastValidSkipsPlaceholderDaySession(t *testing.T) {
 	times := []string{"20:00", "20:01", "02:28", "02:29", "02:30", "09:00", "15:29", "15:30"}
 	data := []string{"782.49", "782.49", "806.32", "806.32", "806.32", "777.0", "777.0", "777.0"}
-	price, lastTime, err := pickSGELastValid(times, data, sgeCutoff(), sgeCutoff())
+	price, lastTime, err := pickSGELastValid(times, data, sgeCutoff(), sgeCutoff(), nil)
 	if err != nil {
 		t.Fatalf("应成功: %v", err)
 	}
@@ -31,7 +31,7 @@ func TestPickSGELastValidNormalIntraday(t *testing.T) {
 	c, _ := parseSGEDelayStr("2026年12月07日 10:31:00")
 	times := []string{"20:00", "02:30", "09:00", "09:01", "10:30", "10:31"}
 	data := []string{"782.49", "806.32", "800.00", "801.00", "803.50", "804.00"}
-	price, lastTime, err := pickSGELastValid(times, data, c, c)
+	price, lastTime, err := pickSGELastValid(times, data, c, c, nil)
 	if err != nil {
 		t.Fatalf("应成功: %v", err)
 	}
@@ -45,7 +45,7 @@ func TestPickSGELastValidAfterClose(t *testing.T) {
 	c, _ := parseSGEDelayStr("2026年12月07日 15:30:00")
 	times := []string{"20:00", "02:30", "09:00", "15:30"}
 	data := []string{"782.49", "806.32", "800.00", "798.88"}
-	price, lastTime, err := pickSGELastValid(times, data, c, c)
+	price, lastTime, err := pickSGELastValid(times, data, c, c, nil)
 	if err != nil {
 		t.Fatalf("应成功: %v", err)
 	}
@@ -59,7 +59,7 @@ func TestPickSGELastValidAllPlaceholder(t *testing.T) {
 	c, _ := parseSGEDelayStr("2026年12月07日 02:29:54")
 	times := []string{"09:00", "15:30"}
 	data := []string{"777.0", "777.0"}
-	if _, _, err := pickSGELastValid(times, data, c, c); err == nil {
+	if _, _, err := pickSGELastValid(times, data, c, c, nil); err == nil {
 		t.Fatal("cutoff 前无有效点应报错")
 	}
 }
@@ -69,7 +69,7 @@ func TestPickSGELastValidSkipsZeroPoints(t *testing.T) {
 	c, _ := parseSGEDelayStr("2026年12月07日 15:30:00")
 	times := []string{"20:00", "02:30", "09:00", "09:01", "15:30"}
 	data := []string{"782.49", "806.32", "0", "0", "798.88"}
-	price, _, err := pickSGELastValid(times, data, c, c)
+	price, _, err := pickSGELastValid(times, data, c, c, nil)
 	if err != nil {
 		t.Fatalf("应成功: %v", err)
 	}
@@ -106,7 +106,7 @@ func TestPickSGELastValidNightSessionLateSegment(t *testing.T) {
 	now, _ := parseSGEDelayStr("2026年12月07日 20:48:00")    // 真实当前时刻
 	times := []string{"20:00", "20:47", "20:48", "09:00", "15:30"}
 	data := []string{"778.00", "778.89", "779.00", "771.0", "771.0"} // 日盘段为占位
-	price, lastTime, err := pickSGELastValid(times, data, anchor, now)
+	price, lastTime, err := pickSGELastValid(times, data, anchor, now, nil)
 	if err != nil {
 		t.Fatalf("应成功: %v", err)
 	}
@@ -127,11 +127,34 @@ func TestPickSGELastValidMismatchedLength(t *testing.T) {
 	c := sgeCutoff()
 	times := []string{"20:00", "20:01", "02:29", "09:00", "15:30"}
 	data := []string{"782.49", "782.49", "806.32"} // 比.times 短
-	price, _, err := pickSGELastValid(times, data, c, c)
+	price, _, err := pickSGELastValid(times, data, c, c, nil)
 	if err != nil {
 		t.Fatalf("应成功: %v", err)
 	}
 	if price != 806.32 {
 		t.Fatalf("应取 806.32，得到 %v", price)
+	}
+}
+
+// 夜盘晚段 + 合约日前夜是周末：周六 22:00 抓取，delaystr=周一合约日（12-28）。
+// 首点 20:00 实为周六晚（filter 当天），不能按 anchor-1=周日锚定（周日无夜盘）。
+// 旧逻辑把首点算成周日 20:00（未来）→ 全部点被 filter 挡掉 → 「无有效报价」。
+// 这是 2026-12-25 起生产夜盘 SGE 断流的根因（12-26 周六起每晚 82 次失败）。
+func TestPickSGELastValidNightOverWeekendAnchor(t *testing.T) {
+	anchor, _ := parseSGEDelayStr("2026年12月28日 02:29:58") // 周一合约日
+	filter, _ := parseSGEDelayStr("2026年12月26日 22:31:00") // 周六真实时刻
+	times := []string{"20:00", "20:01", "22:30", "09:00", "15:30"}
+	data := []string{"782.25", "783.0", "783.5", "777.5", "777.5"} // 日盘段为占位
+	// 周末规则判定：周日(12-27)非交易日 → 首点回退到 filter 当天
+	isTradingDay := func(t time.Time) bool {
+		wd := t.In(Cst).Weekday()
+		return wd != time.Saturday && wd != time.Sunday
+	}
+	price, lastTime, err := pickSGELastValid(times, data, anchor, filter, isTradingDay)
+	if err != nil {
+		t.Fatalf("应成功: %v", err)
+	}
+	if price != 783.5 || lastTime != "22:30" {
+		t.Fatalf("应取 783.5@22:30，得到 %v@%s", price, lastTime)
 	}
 }

@@ -96,7 +96,13 @@ func (f *SGEFetcher) fetchQuotations(ctx context.Context, now time.Time) (PriceP
 	if filter.After(now) {
 		filter = now
 	}
-	price, lastTime, err := pickSGELastValid(resp.Times, resp.Data, anchor, filter)
+	// 交易日判定（仅周末规则）：anchor 前一日为周末时（如合约日周一、前夜周日）
+	// 首点 20:00 实为 filter 当天晚；节假日无夜盘，接口走日盘形态不受影响
+	isTradingDay := func(t time.Time) bool {
+		wd := t.In(Cst).Weekday()
+		return wd != time.Saturday && wd != time.Sunday
+	}
+	price, lastTime, err := pickSGELastValid(resp.Times, resp.Data, anchor, filter, isTradingDay)
 	if err != nil {
 		return PricePoint{}, err
 	}
@@ -120,13 +126,21 @@ func parseSGEDelayStr(s string) (time.Time, error) {
 // pickSGELastValid 在分时数组中取截止时刻前最后一个非零价。
 // anchor 锚定首点日期（夜盘 20:00 属 anchor 前一日），filter 为过滤截止时刻；
 // 二者分离：夜盘晚段 anchor=合约日（未来日期），filter=now（只取夜盘真实点）。
-func pickSGELastValid(times, data []string, anchor, filter time.Time) (float64, string, error) {
-	// 首点日期锚定：数组总是夜盘 20:00 起（属 anchor 前一晚），或日盘 09:00 起（属当天）。
-	// 20:00-23:59 → prev 日；00:00-15:30 → 当日。
+// 锚定注意：夜盘晚段「首点 20:00 属 anchor 前一晚」只在 anchor 前一日不是
+// 周末时成立（anchor=周一合约日 → 前一晚=周日晚，周末无夜盘，首点实为
+// filter 当天晚）。先按 anchor 前一日算，若该日非交易日则回退 filter 当天。
+func pickSGELastValid(times, data []string, anchor, filter time.Time, isTradingDay func(time.Time) bool) (float64, string, error) {
+	// 首点日期锚定：数组总是夜盘 20:00 起（属前一晚），或日盘 09:00 起（属当天）。
 	firstDay := anchor
 	if len(times) > 0 {
 		if t, err := time.ParseInLocation("15:04", times[0], Cst); err == nil && t.Hour() >= 20 {
-			firstDay = time.Date(anchor.Year(), anchor.Month(), anchor.Day(), 0, 0, 0, 0, Cst).AddDate(0, 0, -1)
+			prevNight := time.Date(anchor.Year(), anchor.Month(), anchor.Day(), 0, 0, 0, 0, Cst).AddDate(0, 0, -1)
+			if isTradingDay != nil && !isTradingDay(prevNight) {
+				// anchor 前一日是周末/节假日（如 anchor=周一、前夜=周日）：
+				// 该晚无夜盘，首点 20:00 实为 filter 当天晚
+				prevNight = time.Date(filter.Year(), filter.Month(), filter.Day(), 0, 0, 0, 0, Cst)
+			}
+			firstDay = prevNight
 		} else if err == nil {
 			firstDay = time.Date(anchor.Year(), anchor.Month(), anchor.Day(), 0, 0, 0, 0, Cst)
 		}
